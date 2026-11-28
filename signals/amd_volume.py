@@ -63,12 +63,20 @@ CFG = {
     "req_sleep": 0.12,
 }
 
-MAJORS = {
+_MAJOR_LIST = {
     "BTCUSDT", "ETHUSDT", "BNBUSDT", "SOLUSDT", "XRPUSDT", "DOGEUSDT",
     "ADAUSDT", "TRXUSDT", "LINKUSDT", "AVAXUSDT", "TONUSDT", "LTCUSDT",
     "DOTUSDT", "BCHUSDT", "SUIUSDT",
 }
-MAJORS.update(C.EXCLUDE_SYMBOLS)
+
+
+def excluded(sym: str) -> bool:
+    """v7.2: yirik coinlar endi standart bo'yicha skanerlanadi (INCLUDE_MAJORS=1).
+    EXCLUDE_SYMBOLS har doim chiqarib tashlanadi. Qiymat jonli o'qiladi (/set INCLUDE_MAJORS off)."""
+    if sym in C.EXCLUDE_SYMBOLS:
+        return True
+    return (not C.INCLUDE_MAJORS) and sym in _MAJOR_LIST
+
 
 EXTRA_SCORE_MAX = 17   # 1h/trend (+7) va Binance hajmi (+10) beradigan maksimal qo'shimcha ball
 
@@ -143,7 +151,8 @@ def analyze(symbol: str, c: List[Candle],
             h1: Optional[List[Candle]] = None,
             bn: Optional[List[Candle]] = None,
             min_score: Optional[int] = None,
-            P: Optional[dict] = None) -> Optional[Signal]:
+            P: Optional[dict] = None,
+            xv: Optional[dict] = None) -> Optional[Signal]:
     """c, h1, bn: faqat YOPILGAN shamlar, eskidan yangiga. P — profil (default 15m)."""
     P = P or CFG
     if len(c) < P["range_n"] + P["base_n"] + 6:
@@ -152,13 +161,13 @@ def analyze(symbol: str, c: List[Candle],
     thr = P["min_score"] if min_score is None else min_score
     best = None
     for s in (k - 1, k - 2, k - 3):  # sweep tasdiqdan 1-3 sham oldin bo'lgan
-        sig = _try(symbol, c, s, k, h1, bn, P)
+        sig = _try(symbol, c, s, k, h1, bn, P, xv)
         if sig and sig.score >= thr and (best is None or sig.score > best.score):
             best = sig
     return best
 
 
-def _try(symbol, c, s, k, h1, bn, P) -> Optional[Signal]:
+def _try(symbol, c, s, k, h1, bn, P, xv=None) -> Optional[Signal]:
     w0 = s - P["range_n"]
     win = c[w0:s]
     base = c[w0 - P["base_n"]:w0]
@@ -282,7 +291,13 @@ def _try(symbol, c, s, k, h1, bn, P) -> Optional[Signal]:
 
     bn_ok = None
     n_b = P["base_n"]
-    if bn is None:
+    if xv:                                    # v7.2: Binance + OKX + Bitget + Gate hajm tasdig'i
+        from engine import xex
+        adj, bn_ok, txt = xex.score_votes(xv, side)
+        score += adj
+        if txt:
+            why.append(txt)
+    elif bn is None:
         why.append("Binance: данных нет — проверка пропущена")
     elif len(bn) >= n_b + 4:
         bbase = sum(x[5] for x in bn[-(n_b + 4):-4]) / n_b
@@ -478,7 +493,7 @@ def universe() -> List[str]:
     items = []
     for t in d["result"]["list"]:
         sym = t.get("symbol", "")
-        if not sym.endswith("USDT") or sym in MAJORS:
+        if not sym.endswith("USDT") or excluded(sym):
             continue
         try:
             turn = float(t["turnover24h"])
@@ -519,13 +534,21 @@ def _scan_one(sym: str, P: dict):
         if not c:
             return False, None, False
         c = c[:-1]  # hali shakllanayotgan shamni olib tashlaymiz
-        # 1-bosqich: arzon filtr; 2-bosqich: trend + Binance hajmi bilan tasdiq
+        # 1-bosqich: arzon filtr; 2-bosqich: trend + boshqa birjalar hajmi bilan tasdiq
         if not analyze(sym, c, min_score=P["min_score"] - EXTRA_SCORE_MAX, P=P):
             return True, None, False
         h1 = bybit_klines(sym, P["htf"], 80)
         h1 = h1[:-1] if h1 else None
-        bn = _bn_closed(sym, P)
-        sig = analyze(sym, c, h1, bn, P=P)
+        xv = None
+        if C.AMD_XEX_VOLUME and C.XEX_ENABLED:          # v7.2: faqat 1-bosqichdan o'tganlar uchun (kam)
+            try:
+                from engine import xex
+                xv = xex.volume_raw(sym, P["bn_tf"], P["base_n"]) or None
+            except Exception as e:
+                logger.debug(f"{sym}: xex hajm xatosi: {e}")
+                xv = None
+        bn = None if xv else _bn_closed(sym, P)         # xex javob bermasa — eski Binance-only tekshiruv
+        sig = analyze(sym, c, h1, bn, P=P, xv=xv)
         if not sig:
             return True, None, False
         if not _fresh(sig, P):
