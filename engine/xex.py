@@ -43,7 +43,8 @@ _lock = threading.Lock()
 _TK: Dict[str, Dict[str, dict]] = {e: {} for e in ALL_EXCHANGES}
 # core -> deque[(ts, {exch: px_norm})]
 _HIST: Dict[str, Deque[Tuple[float, Dict[str, float]]]] = {}
-STATE: Dict[str, dict] = {e: {"ok": False, "n": 0, "ts": 0.0, "err": "", "dur": 0.0} for e in ALL_EXCHANGES}
+STATE: Dict[str, dict] = {e: {"ok": False, "n": 0, "ts": 0.0, "err": "", "dur": 0.0, "fails": 0, "until": 0.0}
+                          for e in ALL_EXCHANGES}
 _LAST = {"ts": 0.0}
 
 
@@ -73,11 +74,36 @@ def _f(x) -> Optional[float]:
         return None
 
 
+class HttpError(RuntimeError):
+    def __init__(self, code: int, retry: Optional[float] = None):
+        super().__init__(f"HTTP {code}")
+        self.code, self.retry = code, retry
+
+
 def _get(url: str, params: Optional[dict] = None, timeout: int = 8):
     r = _S.get(url, params=params or {}, timeout=timeout, headers={"User-Agent": "nozik-bot/7.2"})
     if r.status_code != 200:
-        raise RuntimeError(f"HTTP {r.status_code}")
+        raise HttpError(r.status_code, _f(r.headers.get("Retry-After")))
     return r.json()
+
+
+# 418/429 (IP bloki / limit) va 403/451 (region bloki): shu birjaga so'rov vaqtincha to'xtatiladi —
+# bloklangan IP'ga qayta-qayta so'rash blokni uzaytiradi. Kutish: 10 -> 20 -> 40 -> 60 daqiqa (Retry-After bo'lsa, shu).
+_BAN_CODES = (418, 429, 403, 451)
+
+
+def _penalize(name: str, e: Exception) -> None:
+    if isinstance(e, HttpError) and e.code in _BAN_CODES:
+        st = STATE[name]
+        st["fails"] = st.get("fails", 0) + 1
+        wait = max(e.retry or 0, min(3600, 600 * 2 ** (st["fails"] - 1)))
+        st["until"] = time.time() + wait
+        logger.warning(f"xex {name}: HTTP {e.code} — {int(wait // 60)} daqiqa pauza")
+
+
+def paused(name: str) -> float:
+    """Shu birja uchun qolgan pauza (soniya), yo'q bo'lsa 0."""
+    return max(0.0, STATE[name].get("until", 0.0) - time.time())
 
 
 # ---------------------------------------------------------------- parsers (sof funksiyalar — test qilinadi)
@@ -187,12 +213,17 @@ def enabled() -> List[str]:
 
 def _one(name: str):
     t0 = time.time()
+    left = paused(name)
+    if left > 0:                                      # bloklangan IP'ga so'rov yubormaymiz
+        return name, None, f"{STATE[name]['err'] or 'пауза'} · пауза ещё {int(left // 60) + 1} мин", 0.0
     try:
         data = _FETCH[name]()
         if not data:
             raise RuntimeError("bo'sh javob")
+        STATE[name]["fails"], STATE[name]["until"] = 0, 0.0
         return name, data, "", time.time() - t0
     except Exception as e:
+        _penalize(name, e)
         return name, None, str(e)[:80], time.time() - t0
 
 
@@ -214,7 +245,11 @@ def refresh(force: bool = False) -> bool:
             st = STATE[name]
             st["dur"] = round(dur, 1)
             if data is None:
-                st["ok"], st["err"] = False, err
+                st["ok"] = False
+                if paused(name) <= 0 or not st["err"]:
+                    st["err"] = err
+                elif "пауза" in err:
+                    st["last_note"] = err
                 continue
             st.update(ok=True, n=len(data), ts=now, err="")
             _TK[name] = data
@@ -357,7 +392,7 @@ _BITGET_GRAN = {"15m": "15m", "1h": "1H", "4h": "4H", "1d": "1D"}
 def klines(exch: str, symbol: str, tf: str, limit: int = 100) -> Optional[List[Candle]]:
     """Yopilgan shamlar (eskidan yangiga), formatlanayotgan sham OLIB TASHLANGAN. Xatoda None."""
     info = lookup(symbol).get(exch)
-    if not info:
+    if not info or paused(exch) > 0:
         return None
     nat = info["sym"]
     try:
@@ -383,6 +418,7 @@ def klines(exch: str, symbol: str, tf: str, limit: int = 100) -> Optional[List[C
         else:
             return None
     except Exception as e:
+        _penalize(exch, e)
         logger.debug(f"{exch} klines {symbol}: {e}")
         return None
     rows.sort(key=lambda x: x[0])                   # tartib — birjaga bog'liq emas
@@ -454,7 +490,9 @@ def report(symbol: Optional[str] = None) -> str:
         if st["ok"]:
             lines.append(f"✅ {LABEL[n]}: {st['n']} монет · {st['dur']} с")
         else:
-            lines.append(f"❌ {LABEL[n]}: {st['err'] or 'нет данных'}")
+            left = paused(n)
+            extra = f" · пауза ещё {int(left // 60) + 1} мин (повтор не шлём, чтобы не продлить блок)" if left > 0 else ""
+            lines.append(f"❌ {LABEL[n]}: {(st['err'] or 'нет данных').split(' · пауза')[0]}{extra}")
     if not enabled():
         lines.append("Выключено (XEX_ENABLED=0).")
     if symbol:
