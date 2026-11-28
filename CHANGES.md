@@ -1,3 +1,14 @@
+# v7.2: hamma futures (BTC/ETH ham) + boshqa birjalar bilan solishtirish
+
+- Universe: endi HAMMA Bybit USDT futures, 24s oboroti >= 2M (oldin 0.5M-300M va BTC/ETH/SOL... chiqarib tashlangan edi). MIN_24H_TURNOVER_USDT 2M, MAX deyarli cheksiz. INCLUDE_MAJORS=0 / `/set INCLUDE_MAJORS off` eski rejimga qaytaradi. EXCLUDE_SYMBOLS har doim ishlaydi.
+- Pump: yirik coinlar uchun 5m/15m chegarasi oborotga qarab kamayadi (>=100M x0.8, >=300M x0.6, >=1B x0.45, >=3B x0.35). PUMP_SIZE_SCALE=0 — hammaga bir xil. Min riskni ham shunga moslashadi.
+- YANGI engine/xex.py: Binance, OKX, Bitget, Gate. Har birja uchun 1 ta ommaviy ticker so'rovi / 60 s (fon oqimida, skanerni kutdirmaydi). Har birja alohida try/except: biri ishlamasa qolganlar ishlaydi.
+- Pump: harakat boshqa birjalarda ham bormi (5m/15m narx snapshotlari). >=2 birjada tasdiqlansa +XEX_BONUS (6), faqat Bybit'da yoki boshqalar qarshi bo'lsa -XEX_PENALTY (8). XEX_REJECT_ONLY_BYBIT=1 (+PUMP_STRICT) — "faqat Bybit" harakatni umuman rad etadi. Kartada "🌐 Binance +3.1%✓ · OKX +2.9%✓" qatori.
+- AMD: hajm tasdig'i endi Binance+OKX+Bitget+Gate bo'yicha (ko'pchilik tasdiqlasa +10, qarshi bo'lsa -8; bitta birja bo'lsa eski qoida). Faqat 1-bosqichdan o'tgan nomzodlar uchun klaynlar olinadi. Kontekst qatoriga "биржи 15м" (±2 ball).
+- /xex — birjalar holati; /xex SOLUSDT — shu coin barcha birjalarda (narx, oborot, funding, 5m/15m). /settings da "🌐 Биржи" qatori. /params da yangi guruh "🌐 Биржи и охват".
+- YANGI /pd_why SYMBOL: oxirgi ~2 kun 1m tarixida detektor nega signal bermaganini sanaydi (sabab, necha daqiqa, birinchi misol). /pd_backtest 0 savdo bersa, qaysi filtr to'sqinligini shu ko'rsatadi.
+- Test: sintetik (soxta javoblar). Jonli OKX/Bitget/Gate formatlari sinalmagan: /xex bilan tekshiring.
+
 # v7.1: xatolarni tuzatish (Render bepul tarifi) + "накопление" signalga bog'landi
 
 - Job nomlari: background_scan, evaluate, pump_scan, pump_eval, swing_scan, swing_eval. /params orqali interval o'zgarganda eski job endi topilib o'chadi (ikki marta ishlash yo'q).

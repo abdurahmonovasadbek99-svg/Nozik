@@ -47,9 +47,11 @@ SCAN_INTERVAL_SECONDS = _i("SCAN_INTERVAL_SECONDS", "300")
 # 0 bo'lsa — faqat ballga ta'sir qiladi (+6 / +6 / yo'q bo'lsa -6).
 REQUIRE_STRUCTURE = os.environ.get("REQUIRE_STRUCTURE", "0") == "1"
 
-# --- Universe: faqat KICHIK tokenlar ---
-MIN_24H_TURNOVER_USDT = _f("MIN_24H_TURNOVER_USDT", "500000")      # v6.4: AMD uchun 3M -> 500K
-MAX_24H_TURNOVER_USDT = _f("MAX_24H_TURNOVER_USDT", "300000000")
+# --- Universe (v7.2): HAMMA USDT futures, 24s oboroti >= 2M (BTC/ETH/yirik coinlar ham) ---
+MIN_24H_TURNOVER_USDT = _f("MIN_24H_TURNOVER_USDT", "2000000")      # v7.2: 500K -> 2M
+MAX_24H_TURNOVER_USDT = _f("MAX_24H_TURNOVER_USDT", "100000000000") # v7.2: 300M -> deyarli cheksiz (BTC/ETH kiradi)
+# 1: BTC/ETH/SOL... kabi yirik coinlar ham skanerlanadi. 0: eski rejim (faqat kichik tokenlar).
+INCLUDE_MAJORS = os.environ.get("INCLUDE_MAJORS", "1") == "1"
 MAX_CANDIDATES_PER_SCAN = _i("MAX_CANDIDATES_PER_SCAN", "400")
 EXCLUDE_SYMBOLS = [
     s.strip() for s in os.environ.get("EXCLUDE_SYMBOLS", "").split(",") if s.strip()
@@ -61,8 +63,11 @@ USE_BTC_FILTER = os.environ.get("USE_BTC_FILTER", "1") == "1"
 # --- Pump/Dump detektori (AMD'dan ALOHIDA modul: signals/pump_detector.py) ---
 USE_PUMP_DETECTOR = os.environ.get("USE_PUMP_DETECTOR", "1") == "1"
 PUMP_SCAN_INTERVAL_SECONDS = _i("PUMP_SCAN_INTERVAL_SECONDS", "90")
-PUMP_MIN_TURNOVER_USDT = _f("PUMP_MIN_TURNOVER_USDT", "1000000")      # AMD'dan past: 1M
-PUMP_MAX_TURNOVER_USDT = _f("PUMP_MAX_TURNOVER_USDT", "300000000")
+PUMP_MIN_TURNOVER_USDT = _f("PUMP_MIN_TURNOVER_USDT", "2000000")      # v7.2: 1M -> 2M
+PUMP_MAX_TURNOVER_USDT = _f("PUMP_MAX_TURNOVER_USDT", "100000000000") # v7.2: cheksiz
+# v7.2: yirik coinlar sekinroq harakatlanadi — 5m/15m pump chegarasi oborotga qarab kamaytiriladi
+# (>=100M: x0.8, >=300M: x0.6, >=1B: x0.45, >=3B: x0.35). 0 = hamma coinga bir xil chegara.
+PUMP_SIZE_SCALE = os.environ.get("PUMP_SIZE_SCALE", "1") == "1"
 PUMP_MOVE_5M_PCT = _f("PUMP_MOVE_5M_PCT", "3")        # 5 daqiqada shuncha % harakat
 PUMP_MOVE_15M_PCT = _f("PUMP_MOVE_15M_PCT", "5")      # yoki 15 daqiqada shuncha %
 PUMP_VOL_X = _f("PUMP_VOL_X", "3")                    # hajm oddiydan necha marta oshgan bo'lishi kerak
@@ -194,6 +199,15 @@ AMD_USE_CTX = os.environ.get("AMD_USE_CTX", "1") == "1"
 AMD_CTX_MAX_ADJ = _i("AMD_CTX_MAX_ADJ", "10")
 AMD_FUNDING_CROWDED = _f("AMD_FUNDING_CROWDED", "0.10")              # % — signal tomonida funding shundan yuqori: olomon, -5
 AMD_FUNDING_FUEL = _f("AMD_FUNDING_FUEL", "0.05")                    # % — qarshi tomonda shuncha: squeeze yoqilg'isi, +3
+
+# --- v7.2: boshqa birjalar bilan solishtirish (engine/xex.py) ---
+XEX_ENABLED = os.environ.get("XEX_ENABLED", "1") == "1"
+XEX_EXCHANGES = os.environ.get("XEX_EXCHANGES", "binance,okx,bitget,gate")   # vergul bilan
+XEX_REFRESH_SECONDS = _i("XEX_REFRESH_SECONDS", "60")     # ommaviy ticker yangilash (har birja 1 so'rov)
+XEX_BONUS = _i("XEX_BONUS", "6")                          # pump: harakat boshqa birjalarda ham tasdiqlansa +ball
+XEX_PENALTY = _i("XEX_PENALTY", "8")                      # pump: faqat Bybit'da yoki boshqalar qarshi bo'lsa -ball
+XEX_REJECT_ONLY_BYBIT = os.environ.get("XEX_REJECT_ONLY_BYBIT", "0") == "1"  # 1: faqat-Bybit harakat umuman rad etiladi
+AMD_XEX_VOLUME = os.environ.get("AMD_XEX_VOLUME", "1") == "1"  # AMD: hajm tasdig'i Binance+OKX+Bitget+Gate bo'yicha
 
 # --- v7.0: tezlik (parallel so'rovlar) ---
 SCAN_WORKERS = _i("SCAN_WORKERS", "4")        # AMD skanerida bir vaqtda nechta so'rov (Bybit limiti: 600/5s — 6 ta xavfsiz)

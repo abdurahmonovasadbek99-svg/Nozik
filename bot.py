@@ -30,7 +30,7 @@ from engine.volatility import get_btc_regime, conflicts_with_btc_regime
 from signals import amd_volume as amd
 from signals.amd_volume import CFG, bybit_klines, check
 from engine.market_ctx import enrich_signal
-from engine import features
+from engine import features, xex
 from keepalive import start_self_ping
 from signals import amd_swing, pump_detector
 
@@ -124,7 +124,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
     await update.message.reply_text(
-        "🤖 <b>Nozik</b> · v7.0\n"
+        "🤖 <b>Nozik</b> · v7.2\n"
         "AMD 15m/1h/4h + Pump/Dump детектор\n\n"
         "🔍 /scan · /swing · /pd_scan — проверить рынок\n"
         "🎯 /check SYMBOL — разбор монеты\n"
@@ -153,7 +153,7 @@ async def cmd_scan(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if _scan_lock.locked():
         await update.message.reply_text("⏳ Сканирование уже идёт, подождите немного.")
         return
-    await update.message.reply_text("🔍 Проверяю малые токены по AMD, подождите 1–2 минуты...")
+    await update.message.reply_text("🔍 Проверяю монеты по AMD, подождите 1–2 минуты...")
     try:
         sent, skipped, found = await _run_scan(context.bot, force=True)
     except Exception as e:
@@ -284,18 +284,34 @@ async def cmd_settings(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = (
         "⚙️ <b>Настройки</b>\n\n"
         f"📈 AMD: скор ≥{CFG['min_score']} · риск ≤{CFG['max_risk_pct']}% · "
-        f"оборот {CFG['min_turnover']/1e6:g}–{CFG['max_turnover']/1e6:g}M · "
+        f"оборот ≥{CFG['min_turnover']/1e6:g}M{'' if CFG['max_turnover'] >= 1e10 else ' до ' + format(CFG['max_turnover']/1e6, 'g') + 'M'} · "
         f"скан {C.SCAN_INTERVAL_SECONDS // 60} мин\n"
         f"🕐 Тренд: 15m→1h · "
         + " · ".join(f"{t}→{amd_swing.PROFILES[t]['htf_label']}" for t in amd_swing.ENABLED) + "\n"
         f"⏱ Скорость: AMD-скан {amd_volume_last()}; pump-скан {pump_detector.STATE.get('last_dur', '—')} с · потоков {C.SCAN_WORKERS}/{C.PUMP_WORKERS}\n"
         f"🛡 BTC-фильтр: {'да' if C.USE_BTC_FILTER else 'нет'} · cooldown {CFG['cooldown_sec'] // 3600} ч\n"
+        f"🌐 Биржи: {xex.status_line()} · крупные монеты: {'да' if C.INCLUDE_MAJORS else 'нет'}\n"
         f"💸 Издержки: {CFG['fee_pct']}% + {CFG['slip_pct']}% за сторону\n\n"
         + pump_detector.settings_text() + "\n"
         f"🗄 {db.BACKEND} · доступ: {len(ADMIN_CHAT_IDS)}\n"
         "Изменить: /params или /set ИМЯ ЗНАЧЕНИЕ"
     )
     await update.message.reply_text(text, parse_mode="HTML")
+
+
+async def cmd_xex(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """/xex — boshqa birjalar ishlayaptimi; /xex SYMBOL — shu coin barcha birjalarda."""
+    if not _is_admin(update):
+        return
+    sym = context.args[0].upper() if context.args else None
+    if sym and not sym.endswith("USDT"):
+        sym += "USDT"
+    try:
+        text = await asyncio.to_thread(xex.report, sym)
+    except Exception as e:
+        logger.error(f"/xex xatosi: {e}")
+        text = "❌ Не удалось получить данные бирж. Смотрите логи."
+    await update.message.reply_text(text)
 
 
 async def handle_menu_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -418,6 +434,10 @@ def run_health_server():
 
 
 async def _post_init(app: Application):
+    try:                                       # v7.2: boshqa birjalar tickerlari (fon oqimi, skanerni kutdirmaydi)
+        xex.start_background()
+    except Exception as e:
+        logger.error(f"xex fon oqimi ishga tushmadi: {e}")
     if C.USE_LIQ_STREAM:                       # v6.9: likvidatsiya oqimi (fon vazifa)
         try:
             from engine import liq
@@ -473,6 +493,7 @@ def main():
     app.add_handler(CommandHandler("pump_stats", cmd_pump_stats))
     app.add_handler(CommandHandler("report", cmd_report))
     app.add_handler(CommandHandler("settings", cmd_settings))
+    app.add_handler(CommandHandler("xex", cmd_xex))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_menu_text))
 
     runtime_settings.register(app)  # /params, /set, /reset_param
