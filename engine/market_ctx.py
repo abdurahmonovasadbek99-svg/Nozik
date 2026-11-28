@@ -176,6 +176,19 @@ def enrich_signal(s, min_score: int) -> bool:
         t = taker_share(s.symbol)
         taker = (t if up else 1 - t) if t is not None else None
         adj, chips = score_amd(s.side, funding, oi, crowd, taker)
+        if C.XEX_ENABLED:                                       # v7.2: boshqa birjalar oxirgi ~15 daqiqada qayerga ketdi
+            try:
+                from engine import xex
+                mv = xex.moves(s.symbol, 900)
+                if len(mv) >= 2:
+                    sg = 1 if up else -1
+                    pro = sum(1 for v in mv.values() if v * sg >= 0.15)
+                    con = sum(1 for v in mv.values() if v * sg <= -0.15)
+                    chips.append("биржи 15м: " + " ".join(f"{xex.LABEL[e]} {v:+.1f}%" for e, v in sorted(mv.items())))
+                    xadj = 2 if (pro >= 2 and con == 0) else -2 if (con >= 2 and pro == 0) else 0
+                    adj = max(-C.AMD_CTX_MAX_ADJ, min(C.AMD_CTX_MAX_ADJ, adj + xadj))
+            except Exception as e:
+                logger.debug(f"{s.symbol}: xex kontekst xatosi: {e}")
         s.ctx_line = " · ".join(chips)
         s.ctx_adj = adj
         s.score = max(0, min(100, int(s.score) + adj))
