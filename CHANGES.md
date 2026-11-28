@@ -7,6 +7,7 @@
 - AMD: hajm tasdig'i endi Binance+OKX+Bitget+Gate bo'yicha (ko'pchilik tasdiqlasa +10, qarshi bo'lsa -8; bitta birja bo'lsa eski qoida). Faqat 1-bosqichdan o'tgan nomzodlar uchun klaynlar olinadi. Kontekst qatoriga "биржи 15м" (±2 ball).
 - /xex — birjalar holati; /xex SOLUSDT — shu coin barcha birjalarda (narx, oborot, funding, 5m/15m). /settings da "🌐 Биржи" qatori. /params da yangi guruh "🌐 Биржи и охват".
 - YANGI /pd_why SYMBOL: oxirgi ~2 kun 1m tarixida detektor nega signal bermaganini sanaydi (sabab, necha daqiqa, birinchi misol). /pd_backtest 0 savdo bersa, qaysi filtr to'sqinligini shu ko'rsatadi.
+- xex: 418/429/403/451 (IP bloki/limit/region) bo'lsa shu birjaga so'rov 10->20->40->60 daqiqaga to'xtatiladi (Retry-After hurmat qilinadi) — bloklangan IP'ga qayta so'rash blokni uzaytirmasin. /xex pauza vaqtini ko'rsatadi.
 - Test: sintetik (soxta javoblar). Jonli OKX/Bitget/Gate formatlari sinalmagan: /xex bilan tekshiring.
 
 # v7.1: xatolarni tuzatish (Render bepul tarifi) + "накопление" signalga bog'landi
