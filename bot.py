@@ -124,7 +124,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
     await update.message.reply_text(
-        "🤖 <b>Nozik</b> · v7.2\n"
+        "🤖 <b>Nozik</b> · v7.3\n"
         "AMD 15m/1h/4h + Pump/Dump детектор\n\n"
         "🔍 /scan · /swing · /pd_scan — проверить рынок\n"
         "🎯 /check SYMBOL — разбор монеты\n"

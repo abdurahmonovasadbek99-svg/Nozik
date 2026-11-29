@@ -1,3 +1,23 @@
+# v7.3: pump/dump'dagi jiddiy xato tuzatildi + AMD kengaytirildi (ko'proq tarix, ko'p masshtab, trend chizig'i)
+
+**Pump/dump**
+- XATO (v6.6+ dan beri): 1-bosqich `evaluate()` 1h ma'lumotsiz chaqiriladi, lekin `PUMP_REQUIRE_TREND_DATA=1` bo'lsa "нет данных 1ч" deb rad etardi -> 2-bosqichga (to'liq tekshiruv) HECH QAYSI nomzod o'tmasdi. `c1h=None` endi "hali olinmagan" degani (tekshiruv 2-bosqichda), `c1h=[]`/qisqa ro'yxat — yangi coin.
+- `/pd_why` va `/pd_backtest` da ham shu sabab "нет данных 1ч (новый коин)" ni sun'iy ko'paytirardi — tuzatildi.
+- Yangi coin (1h <55 sham): rad etilmaydi, ball -8 (`PUMP_NEWCOIN_ALLOW`, `PUMP_NEWCOIN_PENALTY`). O'chirish: `/set PUMP_NEWCOIN_ALLOW off`.
+- Hajm bazasi: 40 daq. -> 240 daq (`PUMP_BASE_MINUTES`), eng baland 30% tashlanadi (`PUMP_BASE_TRIM`). Soatlab davom etgan harakat bazani shishirmaydi. Standart x3 chegarasi endi ~x2.6 ga teng ta'sir qiladi (baza pastroq).
+- ATR bazasi: harakatdan oldingi 14 sham -> 120 sham (`PUMP_ATR_WINDOW`), eng katta 30% TR tashlanadi.
+- Jonli skan va /pd_check endi 150+ ta 1m sham oladi (oldin 60); backtest/why oynasi ham shunga mos.
+- `/pd_why`: yangi bo'lim "В НАЧАЛЕ движения" — har epizodning dastlabki 8 daqiqasida filtrlarni sanaydi (kech kirishni emas, erta kirishni o'lchaydi).
+- Qilinmadi: soatlab davom etadigan sekin trend-dump/pump uchun alohida rejim (5m/15m detektor buni ko'rmaydi — GRVTUSDT holati). Alohida nomzod tanlash va yangi signal turi kerak.
+
+**AMD**
+- Tarix: har coin uchun 200 -> 500 sham (`AMD_HISTORY_BARS`); trend uchun HTF 80 -> 150 sham.
+- Ko'p masshtabli diapazon (`AMD_MULTI_SCALE`): 1x/2x/3x oyna (15m: 8/16/24 soat); kengroq oynada diapazon (x1.6/x2.2) va ruxsat etilgan risk (x1.5/x2) ham kengayadi. Eng yuqori ballli variant tanlanadi.
+- Sweep tasdiqdan 3 emas, `AMD_SWEEP_LOOKBACK` (5) sham oldin bo'lishi mumkin; sweep chuqurligi chegarasi 0.5 -> 0.7 (`AMD_SWEEP_MAX_WIDTH_FRAC`).
+- Trend chizig'i (`AMD_TREND_LINE`): HTF da lower-highs (LONG) / higher-lows (SHORT) chizig'i. Chiziq buzilsa +8; trendga qarshi va chiziq buzilmagan -8; faqat EMA bo'yicha qarshi -4; trend bo'yicha +4. Kartada chiziq darajasi ko'rsatiladi. `AMD_TREND_BLOCK=1` — trendga qarshi va buzilmagan signalni butunlay rad etadi. Grafikka chiziq chizilmaydi (faqat matn).
+- YANGI `/amd_why SYMBOL [15m|1h|4h|1d]`: oxirgi ~500 shamda setup qaysi shartda to'xtaganini sanaydi (diapazon, hajm, sweep, tasdiq, risk, RR, MSS/FVG, skor).
+- Test: sintetik ma'lumotlar (jonli Bybit/Telegramda sinalmagan, telegram kutubxonasi bu muhitda yo'q edi — amd_swing.py faqat sintaksis tekshiruvidan o'tdi).
+
 # v7.2: hamma futures (BTC/ETH ham) + boshqa birjalar bilan solishtirish
 
 - Universe: endi HAMMA Bybit USDT futures, 24s oboroti >= 2M (oldin 0.5M-300M va BTC/ETH/SOL... chiqarib tashlangan edi). MIN_24H_TURNOVER_USDT 2M, MAX deyarli cheksiz. INCLUDE_MAJORS=0 / `/set INCLUDE_MAJORS off` eski rejimga qaytaradi. EXCLUDE_SYMBOLS har doim ishlaydi.

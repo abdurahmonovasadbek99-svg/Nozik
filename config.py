@@ -155,6 +155,12 @@ USE_WEBAPP = os.environ.get("USE_WEBAPP", "1") == "1" and WEBAPP_URL.startswith(
 
 # --- v6.6: trend filtri teshiklarini yopish ---
 PUMP_REQUIRE_TREND_DATA = os.environ.get("PUMP_REQUIRE_TREND_DATA", "1") == "1"   # 1h ma'lumot yetarli bo'lmasa (yangi coin) — signal yo'q
+# --- v7.3 ---
+PUMP_NEWCOIN_ALLOW = os.environ.get("PUMP_NEWCOIN_ALLOW", "1") == "1"      # yangi coin (1h <55 sham): rad etmaydi, ballni kamaytiradi
+PUMP_NEWCOIN_PENALTY = _f("PUMP_NEWCOIN_PENALTY", "8")                     # yangi coin uchun ball jarimasi
+PUMP_BASE_MINUTES = _i("PUMP_BASE_MINUTES", "240")                         # hajm bazasi oynasi (1m shamlar); oldin 40
+PUMP_BASE_TRIM = _f("PUMP_BASE_TRIM", "0.30")                              # baza hisobida eng baland shuncha ulush tashlanadi (oldin 0.10)
+PUMP_ATR_WINDOW = _i("PUMP_ATR_WINDOW", "120")                             # ATR bazasi oynasi (1m shamlar); oldin 14
 PUMP_ALLOW_REVERSAL = os.environ.get("PUMP_ALLOW_REVERSAL", "0") == "1"           # 0 = 1h EMA trendiga qarshi signal HAR DOIM bloklanadi (chiziq buzilsa ham)
 PUMP_LINE_BUFFER = _f("PUMP_LINE_BUFFER", "0.01")                                 # trend chizig'i buzilishi bufer (0.01 = 1%)
 
@@ -196,6 +202,14 @@ PUMP_PRE_COOLDOWN_SEC = _i("PUMP_PRE_COOLDOWN_SEC", "7200")
 PUMP_PRE_MAX_PER_HOUR = _i("PUMP_PRE_MAX_PER_HOUR", "4")
 # AMD signallariga OI / funding / L/S / taker konteksti (ballga +-, ko'pi bilan AMD_CTX_MAX_ADJ)
 AMD_USE_CTX = os.environ.get("AMD_USE_CTX", "1") == "1"
+# --- v7.3: AMD kengaytirilgan tarix + trend chizig'i ---
+AMD_HISTORY_BARS = _i("AMD_HISTORY_BARS", "500")                  # har coin uchun olinadigan shamlar (oldin 200)
+AMD_MULTI_SCALE = os.environ.get("AMD_MULTI_SCALE", "1") == "1"  # diapazonni 1x/2x/3x oynalarda qidirish (keng konsolidatsiya)
+AMD_SWEEP_LOOKBACK = _i("AMD_SWEEP_LOOKBACK", "5")                # sweep tasdiqdan necha sham oldin bo'lishi mumkin (oldin 3)
+AMD_SWEEP_MAX_WIDTH_FRAC = _f("AMD_SWEEP_MAX_WIDTH_FRAC", "0.7")  # sweep chuqurligi diapazon kengligining shu ulushidan oshmasin (oldin 0.5)
+AMD_TREND_LINE = os.environ.get("AMD_TREND_LINE", "1") == "1"    # HTF trend chizig'i (lower highs / higher lows) ball va kartada
+AMD_TREND_BLOCK = os.environ.get("AMD_TREND_BLOCK", "0") == "1"  # 1 = trendga qarshi va chiziq buzilmagan signalni rad etish
+AMD_TREND_BONUS = _f("AMD_TREND_BONUS", "8")                     # trend chizig'i buzilsa +ball; trendga qarshi bo'lsa -shu ball
 AMD_CTX_MAX_ADJ = _i("AMD_CTX_MAX_ADJ", "10")
 AMD_FUNDING_CROWDED = _f("AMD_FUNDING_CROWDED", "0.10")              # % — signal tomonida funding shundan yuqori: olomon, -5
 AMD_FUNDING_FUEL = _f("AMD_FUNDING_FUEL", "0.05")                    # % — qarshi tomonda shuncha: squeeze yoqilg'isi, +3

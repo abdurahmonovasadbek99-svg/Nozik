@@ -31,6 +31,7 @@ Ball `ALERT_THRESHOLD` dan past bo'lsa, signal yuborilmaydi.
 |---|---|
 | `/scan`, `/swing` | Bozorni hozir tekshirish (15m / 1h+4h) |
 | `/check SYMBOL`, `/swing_check SYMBOL 1h\|4h` | Bitta coin holati + grafik |
+| `/amd_why SYMBOL [15m\|1h\|4h]` | AMD nega signal bermadi (har shart bo'yicha hisob) |
 | `/backtest SYMBOL`, `/swing_backtest SYMBOL 1h\|4h` | Bitta token tarixiy sinovi |
 | `/backtest_top`, `/swing_backtest_top 1h\|4h` | **Ko'p token bo'yicha jamlangan sinov (ishonchliroq)** |
 | `/pump_stats`, `/swing_stats` | Jonli signal statistikasi (R hisobida, xarajatlardan keyin) |
