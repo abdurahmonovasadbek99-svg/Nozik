@@ -34,7 +34,7 @@ _COMMON = {
     "max_turnover": C.MAX_24H_TURNOVER_USDT,
     "max_symbols": C.MAX_CANDIDATES_PER_SCAN,
     "acc_vol_max": 0.9,
-    "sweep_max_width_frac": 0.5,
+    "sweep_max_width_frac": C.AMD_SWEEP_MAX_WIDTH_FRAC,
     "sweep_wick_min": 0.4,
     "sweep_vol_min": 1.8,
     "confirm_vol_min": 1.3,
@@ -177,6 +177,32 @@ async def cmd_swing(update, context):
         else "Сигналов, подходящих под условия AMD, пока нет.")
 
 
+async def cmd_amd_why(update, context):
+    """v7.3: /amd_why SYMBOL [15m|1h|4h|1d] — AMD nega signal bermadi (har shart bo'yicha hisob)."""
+    if not _is_admin(update):
+        return
+    if not context.args:
+        await update.message.reply_text("Пример: /amd_why GRVTUSDT 15m (или 1h, 4h, 1d)")
+        return
+    symbol = context.args[0].upper()
+    tf = (context.args[1].lower() if len(context.args) > 1 else "15m")
+    P = A.CFG if tf == "15m" else PROFILES.get(tf)
+    if P is None:
+        await update.message.reply_text("Таймфрейм: 15m, 1h, 4h или 1d.")
+        return
+    await update.message.reply_text(f"🔬 {symbol} [{tf}]: разбираю причины (до 1 мин)...")
+    try:
+        r = await asyncio.to_thread(A.why, symbol, P)
+    except Exception as e:
+        logger.error(f"/amd_why xatosi: {e}")
+        await update.message.reply_text("❌ Ошибка при анализе. Проверьте логи.")
+        return
+    if not r:
+        await update.message.reply_text("❌ Недостаточно истории или символ не найден.")
+        return
+    await update.message.reply_text(A.format_why(r))
+
+
 async def cmd_swing_check(update, context):
     if not _is_admin(update):
         return
@@ -279,6 +305,7 @@ def register(app):
     from telegram.ext import CommandHandler
     app.add_handler(CommandHandler("swing", cmd_swing))
     app.add_handler(CommandHandler("swing_check", cmd_swing_check))
+    app.add_handler(CommandHandler("amd_why", cmd_amd_why))     # v7.3
     app.add_handler(CommandHandler("swing_backtest", cmd_swing_backtest))
     app.add_handler(CommandHandler("swing_backtest_top", cmd_swing_backtest_top))
     app.add_handler(CommandHandler("swing_stats", cmd_swing_stats))

@@ -201,13 +201,35 @@ def _base_volume(base: list) -> float:
     vs = sorted(x[5] for x in base)
     if not vs:
         return 0.0
-    k = max(1, len(vs) // 10)
+    # v7.3: uzun oyna (>=100 sham) — eng baland PUMP_BASE_TRIM (30%) tashlanadi: soatlab davom etgan harakat bazani shishirmasin
+    frac = float(C.PUMP_BASE_TRIM) if len(vs) >= 100 else 0.10
+    k = max(1, int(len(vs) * frac))
     trimmed = vs[:-k]
     m = sum(trimmed) / len(trimmed) if trimmed else 0.0
     return m if m > 0 else sum(vs) / len(vs)
 
 
 # ------------------------------------------------- v6.4: BTC beta / bosim / ATR
+def _atr_robust(c: list, start: int, end: int, trim: float = 0.15) -> float:
+    """v7.3: c[start:end] bo'yicha True Range o'rtachasi, eng katta `trim` ulushi tashlab yuboriladi.
+    Uzoq davom etgan harakatda ATR \"shishib\" ketmasligi uchun oyna harakatdan ancha oldin boshlanadi."""
+    trs = []
+    for k in range(max(1, start), end):
+        x, pc = c[k], c[k - 1][4]
+        trs.append(max(x[2] - x[3], abs(x[2] - pc), abs(x[3] - pc)))
+    if not trs:
+        return 0.0
+    trs.sort()
+    cut = int(len(trs) * trim)
+    kept = trs[:len(trs) - cut] if cut and len(trs) - cut >= 5 else trs
+    return sum(kept) / len(kept)
+
+
+def win_len() -> int:
+    """v7.3: evaluate() ga beriladigan 1m shamlar soni (baza oynasi + 5 + zaxira)."""
+    return max(60, int(C.PUMP_BASE_MINUTES) + 30)
+
+
 def _atr_range(c: list, start: int, end: int) -> float:
     """c[start:end] shamlar bo'yicha o'rtacha True Range (start >= 1)."""
     s, n = 0.0, 0
@@ -353,7 +375,8 @@ def evaluate(symbol: str, c: list, oi_chg: Optional[float] = None, regime: str =
 
     price = c[-1][4]
     last5, last15, last30 = c[-5:], c[-15:], c[-30:]
-    base = c[-45:-5]
+    nb = max(40, min(int(C.PUMP_BASE_MINUTES), len(c) - 5))      # v7.3: baza 40 daq. -> PUMP_BASE_MINUTES (120)
+    base = c[-(5 + nb):-5]
     ch5 = (price / last5[0][1] - 1) * 100
     ch15 = (price / last15[0][1] - 1) * 100
     r5, r15 = abs(ch5) / T5, abs(ch15) / T15
@@ -387,7 +410,9 @@ def evaluate(symbol: str, c: list, oi_chg: Optional[float] = None, regime: str =
         m["spread"] = spread
         if C.PUMP_MAX_SPREAD_PCT > 0 and spread > C.PUMP_MAX_SPREAD_PCT:
             return {"alert": None, "reject": f"спред {spread:.2f}% > {C.PUMP_MAX_SPREAD_PCT:g}% — неликвидный стакан", "m": m}
-    atr_base = _atr_range(c, len(c) - 19, len(c) - 5)      # harakatdan OLDINGI oddiy 1m ATR
+    # v7.3: ATR harakatdan ancha OLDINGI oynadan (PUMP_ATR_WINDOW daq.), eng katta 15-30% TR tashlanadi
+    atr_base = _atr_robust(c, len(c) - 5 - max(14, int(C.PUMP_ATR_WINDOW)), len(c) - 5,
+                           0.30 if C.PUMP_ATR_WINDOW >= 60 else 0.15)
     move_atr = 0.0
     if atr_base > 0:
         move_atr = max(abs(price - last5[0][1]) / atr_base,
@@ -514,9 +539,15 @@ def evaluate(symbol: str, c: list, oi_chg: Optional[float] = None, regime: str =
             return {"alert": None, "reject": f"нет пробоя диапазона за {C.PUMP_BREAKOUT_HOURS} ч (локальный всплеск)", "m": m}
 
     # --- 1h trend / trend chizig'i: trendga qarshi pump/dump — ko'pincha "dead cat bounce" (SL shundan)
+    # v7.3: c1h is None = 1h hali olinmagan (1-bosqich / olib bo'lmadi) -> trend tekshiruvi 2-bosqichga qoladi.
+    # Oldin None ham "ma'lumot yo'q" deb rad etilardi va 2-bosqichga HECH QAYSI nomzod o'tmasdi (jonli signal yo'q edi).
     tc = trend_ctx(c1h, price, up) if (C.PUMP_TREND_FILTER and c1h) else None
-    if C.PUMP_TREND_FILTER and C.PUMP_REQUIRE_TREND_DATA and not tc:
-        return {"alert": None, "reject": "нет данных 1ч для проверки тренда (новый коин)", "m": m}
+    newcoin = False
+    if C.PUMP_TREND_FILTER and C.PUMP_REQUIRE_TREND_DATA and c1h is not None and not tc:
+        if not C.PUMP_NEWCOIN_ALLOW:
+            return {"alert": None, "reject": "нет данных 1ч для проверки тренда (новый коин)", "m": m}
+        newcoin = True                # yangi listing: 1h tarix <55 sham — signal beriladi, lekin ball kamayadi
+        m["newcoin"] = True
     if tc:
         m.update(trend=tc["trend"], line_broken=tc["broken"])
         if tc["against"] and not C.PUMP_ALLOW_REVERSAL:
@@ -567,6 +598,9 @@ def evaluate(symbol: str, c: list, oi_chg: Optional[float] = None, regime: str =
         else:
             score -= 5
             reasons.append("Разворот: против 1ч EMA, но линия тренда пробита")
+    if newcoin:
+        score -= C.PUMP_NEWCOIN_PENALTY
+        reasons.append(f"Новый коин: нет 1ч истории для тренда (−{C.PUMP_NEWCOIN_PENALTY:g})")
     if aligned_p >= 0.35:
         score += 5
         reasons.append(f"Давление {'покупателей' if up else 'продавцов'} {aligned_p:+.2f}")
@@ -781,7 +815,7 @@ def _full_eval(sym: str, c: list, oi: Optional[float], regime: str, turn: float,
         f1h = ex.submit(_fetch_1h_closed, sym) if C.PUMP_TREND_FILTER else None
         fbtc = ex.submit(_load_btc, btc_store) if C.PUMP_USE_BTC_BETA else None
         c5 = f5.result()
-        c1h = f1h.result() if f1h else None
+        c1h = (f1h.result() or []) if f1h else None      # v7.3: olib bo'lmasa [] -> yangi coin yo'li
         if fbtc:
             fbtc.result()
     btc = None
@@ -943,7 +977,7 @@ def scan() -> List[Alert]:
     def one(item):
         _, sym, turn = item
         try:
-            c = A.bybit_klines(sym, "1", 60)
+            c = A.bybit_klines(sym, "1", win_len())
             if not c:
                 return sym, None
             oi = _oi_change(sym, now)
@@ -979,7 +1013,7 @@ def scan() -> List[Alert]:
 
 def check(symbol: str) -> Optional[dict]:
     """/pd_check: bitta coin uchun hozirgi holat (nomzod filtrisiz) va rad etish sababi."""
-    c = A.bybit_klines(symbol, "1", 60)
+    c = A.bybit_klines(symbol, "1", win_len())
     if not c:
         return None
     now = time.time()
@@ -1149,9 +1183,10 @@ def backtest(symbol: str, bars: Optional[int] = None, btc_hist: Optional[list] =
     exp = C.PUMP_EXPIRE_CANDLES * 5            # 1m shamlarda
     cool = max(1, C.PUMP_COOLDOWN_SECONDS // 60)
     trades: List[dict] = []
-    k, i, kh = 0, 59, 0
+    W = win_len()
+    k, i, kh = 0, W - 1, 0
     while i < len(c1) - 1:
-        w = c1[i - 59:i + 1]
+        w = c1[i - (W - 1):i + 1]
         res = evaluate(symbol, w, None, "neutral", 0.0, now_ms=w[-1][0])
         if res["alert"]:
             while k < len(b5) and b5[k][0] + 300000 <= w[-1][0] + 60000:
@@ -1206,11 +1241,14 @@ def why(symbol: str, bars: Optional[int] = None) -> Optional[dict]:
     b5 = _aggregate_5m(c1)
     h1: list = A.bybit_klines_history(symbol, "60", len(c1) // 60 + 130) if C.PUMP_TREND_FILTER else []
     stats: Dict[str, dict] = {}
-    passed, moving = 0, 0
+    starts: Dict[str, dict] = {}          # v7.3: harakat BOSHLANGAN dastlabki daqiqalar (kech kirish emas, ERTA kirish muhim)
+    passed, moving, episodes = 0, 0, 0
+    quiet, ep_age = 99, 99
     top = {"ch": 0.0, "ts": 0}
     k = kh = 0
-    for i in range(59, len(c1) - 1):
-        w = c1[i - 59:i + 1]
+    W = win_len()
+    for i in range(W - 1, len(c1) - 1):
+        w = c1[i - (W - 1):i + 1]
         res = evaluate(symbol, w, None, "neutral", 0.0, now_ms=w[-1][0])
         if res["alert"]:
             while k < len(b5) and b5[k][0] + 300000 <= w[-1][0] + 60000:
@@ -1223,18 +1261,33 @@ def why(symbol: str, bars: Optional[int] = None) -> Optional[dict]:
         if "ch5" in m and max(abs(m["ch5"]), abs(m.get("ch15", 0))) > top["ch"]:
             top = {"ch": max(abs(m["ch5"]), abs(m.get("ch15", 0))), "ts": w[-1][0]}
         if res["alert"]:
+            if quiet >= 15:
+                episodes += 1
+                ep_age = 0
+            quiet = 0
+            ep_age += 1
             moving += 1
             passed += 1
             continue
         reason = res["reject"] or "?"
         if reason.startswith("движение ниже порога") or reason.startswith("недостаточно истории"):
+            quiet += 1
             continue
+        if quiet >= 15:                     # 15+ tinch daqiqadan keyin harakat boshlandi = yangi epizod
+            episodes += 1
+            ep_age = 0
+        quiet = 0
         moving += 1
         key = re.sub(r"[-+]?\d+(?:[.,]\d+)?", "#", reason)
         d = stats.setdefault(key, {"n": 0, "ts": w[-1][0], "ex": reason})
         d["n"] += 1
+        if ep_age < 8:                      # epizodning dastlabki 8 daqiqasi
+            ds = starts.setdefault(key, {"n": 0, "ts": w[-1][0], "ex": reason})
+            ds["n"] += 1
+        ep_age += 1
     return {"symbol": symbol, "bars": len(c1), "moving": moving, "passed": passed,
-            "stats": sorted(stats.values(), key=lambda x: -x["n"]), "top": top}
+            "stats": sorted(stats.values(), key=lambda x: -x["n"]), "top": top,
+            "episodes": episodes, "starts": sorted(starts.values(), key=lambda x: -x["n"])}
 
 
 def format_why(r: dict) -> str:
@@ -1249,8 +1302,12 @@ def format_why(r: dict) -> str:
     if not r["stats"]:
         lines.append("\nОтказов по фильтрам нет — движение ни разу не превысило порог.")
         return "\n".join(lines)
-    lines.append("\nГлавные причины отказа (минут · первый пример):")
-    for d in r["stats"][:8]:
+    if r.get("starts"):
+        lines.append(f"\nВ НАЧАЛЕ движения (первые 8 мин, эпизодов: {r.get('episodes', 0)}) — что блокировало вход:")
+        for d in r["starts"][:5]:
+            lines.append(f"• ×{d['n']} — {d['ex']}\n   ({hm(d['ts'])})")
+    lines.append("\nГлавные причины отказа за всё время (минут · первый пример):")
+    for d in r["stats"][:6]:
         lines.append(f"• ×{d['n']} — {d['ex']}\n   ({hm(d['ts'])})")
     lines.append("\nНастройки: /params → «Pump/Dump: фильтры». Каждый фильтр можно ослабить.")
     return "\n".join(lines)[:3800]

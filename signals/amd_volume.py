@@ -45,7 +45,7 @@ CFG = {
     "tight_pct": 3.0,        # shundan tor diapazon = qo'shimcha ball
     "acc_vol_max": C._f("AMD_ACC_VOL_MAX", "1.1"),
     "sweep_min_pct": C._f("AMD_SWEEP_MIN_PCT", "0.10"),
-    "sweep_max_width_frac": 0.5,
+    "sweep_max_width_frac": C.AMD_SWEEP_MAX_WIDTH_FRAC,
     "sweep_wick_min": C._f("AMD_SWEEP_WICK_MIN", "0.3"),
     "sweep_vol_min": C._f("AMD_SWEEP_VOL_MIN", "1.4"),
     "confirm_vol_min": C._f("AMD_CONFIRM_VOL_MIN", "1.1"),
@@ -112,6 +112,9 @@ class Signal:
     confirm_x: float = 0.0
     ctx_line: str = ""         # v6.9: OI / funding / L/S / taker chiplari (kartada ko'rsatiladi)
     ctx_adj: int = 0           # v6.9: kontekst bergan ball tuzatishi
+    trend: Optional[str] = None        # v7.3: HTF trend (up/down/flat)
+    trend_line: Optional[float] = None # v7.3: HTF trend chizig'ining hozirgi darajasi
+    line_broken: Optional[bool] = None # v7.3: chiziq buzilganmi
 
 
 # ----------------------------------------------------------------- helpers
@@ -155,24 +158,54 @@ def analyze(symbol: str, c: List[Candle],
             xv: Optional[dict] = None) -> Optional[Signal]:
     """c, h1, bn: faqat YOPILGAN shamlar, eskidan yangiga. P — profil (default 15m)."""
     P = P or CFG
-    if len(c) < P["range_n"] + P["base_n"] + 6:
-        return None
     k = len(c) - 1
     thr = P["min_score"] if min_score is None else min_score
     best = None
-    for s in (k - 1, k - 2, k - 3):  # sweep tasdiqdan 1-3 sham oldin bo'lgan
-        sig = _try(symbol, c, s, k, h1, bn, P, xv)
-        if sig and sig.score >= thr and (best is None or sig.score > best.score):
-            best = sig
+    for P2 in _scales(P):
+        if len(c) < P2["range_n"] + P2["base_n"] + 6:
+            continue
+        for s in range(k - 1, k - 1 - max(1, int(C.AMD_SWEEP_LOOKBACK)), -1):  # sweep tasdiqdan 1..N sham oldin
+            sig = _try(symbol, c, s, k, h1, bn, P2, xv)
+            if sig and sig.score >= thr and (best is None or sig.score > best.score):
+                best = sig
     return best
 
 
-def _try(symbol, c, s, k, h1, bn, P, xv=None) -> Optional[Signal]:
+def _scales(P: dict) -> List[dict]:
+    """v7.3: diapazonni 1x/2x/3x oynada qidirish (keng konsolidatsiya). Kengroq oyna — kengroq ruxsat etilgan diapazon."""
+    out = [P]
+    if C.AMD_MULTI_SCALE:
+        for mult, wmul, rmul in ((2, 1.6, 1.5), (3, 2.2, 2.0)):   # (oyna, diapazon kengligi, ruxsat etilgan risk)
+            out.append({**P, "range_n": P["range_n"] * mult, "max_range_pct": P["max_range_pct"] * wmul,
+                        "max_risk_pct": P["max_risk_pct"] * rmul})
+    return out
+
+
+def _rj(rej: Optional[list], stage: int, msg: str):
+    """/amd_why uchun: rad sababini yozadi (stage qanchalik katta bo'lsa, setup shunchalik yaqin bo'lgan)."""
+    if rej is not None:
+        rej.append((stage, msg))
+    return None
+
+
+def _trend_line(h1: Optional[List[Candle]], price: float, up: bool) -> Optional[dict]:
+    """v7.3: HTF trend chizig'i (lower highs / higher lows) — pump detektordagi bilan bir xil mantiq."""
+    if not h1 or len(h1) < 55:
+        return None
+    try:
+        from signals import pump_detector as PD
+        return PD.trend_ctx(h1, price, up)
+    except Exception as e:
+        logger.debug(f"trend chizig'i xatosi: {e}")
+        return None
+
+
+def _try(symbol, c, s, k, h1, bn, P, xv=None, rej: Optional[list] = None) -> Optional[Signal]:
     w0 = s - P["range_n"]
     win = c[w0:s]
     base = c[w0 - P["base_n"]:w0]
     if w0 < P["base_n"] or len(win) < P["range_n"] or len(base) < P["base_n"]:
-        return None
+        return _rj(rej, 0, "недостаточно истории для окна накопления")
 
     # 1) ACCUMULATION: tor diapazon + past hajm
     rh = max(x[2] for x in win)
@@ -183,18 +216,16 @@ def _try(symbol, c, s, k, h1, bn, P, xv=None) -> Optional[Signal]:
     width = rh - rl
     wpct = width / mid * 100
     if not (P["min_range_pct"] <= wpct <= P["max_range_pct"]):
-        return None
+        return _rj(rej, 1, f"диапазон {wpct:.1f}% вне {P['min_range_pct']:g}–{P['max_range_pct']:g}% (окно {P['range_n']} св.)")
     base_vol = sum(x[5] for x in base) / len(base)
     if base_vol <= 0:
-        return None
+        return _rj(rej, 0, "нет базового объёма")
     acc_ratio = (sum(x[5] for x in win) / len(win)) / base_vol
     if acc_ratio > P["acc_vol_max"]:
-        return None
+        return _rj(rej, 2, f"накопление шумное: объём x{acc_ratio:.2f} > x{P['acc_vol_max']:g}")
     z = width * 0.2
-    if sum(1 for x in win if x[2] >= rh - z) < 2:
-        return None
-    if sum(1 for x in win if x[3] <= rl + z) < 2:
-        return None
+    if sum(1 for x in win if x[2] >= rh - z) < 2 or sum(1 for x in win if x[3] <= rl + z) < 2:
+        return _rj(rej, 3, "в диапазоне нет 2 касаний верха/низа")
 
     # 2) MANIPULATION: fitil diapazon chetini oladi, ichkariga yopiladi, hajm portlaydi
     o, hh, ll, cl, v = c[s][1], c[s][2], c[s][3], c[s][4], c[s][5]
@@ -203,7 +234,7 @@ def _try(symbol, c, s, k, h1, bn, P, xv=None) -> Optional[Signal]:
         return None
     sv = v / base_vol
     if sv < P["sweep_vol_min"]:
-        return None
+        return _rj(rej, 4, f"объём sweep-свечи x{sv:.1f} < x{P['sweep_vol_min']:g}")
     side, wick = None, 0.0
     if (ll < rl * (1 - P["sweep_min_pct"] / 100) and cl >= rl
             and (rl - ll) <= width * P["sweep_max_width_frac"]):
@@ -216,7 +247,7 @@ def _try(symbol, c, s, k, h1, bn, P, xv=None) -> Optional[Signal]:
         if w >= P["sweep_wick_min"]:
             side, wick = "SHORT", w
     if side is None:
-        return None
+        return _rj(rej, 5, "нет сноса края диапазона (тень/закрытие внутри/слишком глубокий снос)")
 
     # 3) DISTRIBUTION: diapazon o'rtasidan o'tuvchi kuchli sham + hajm
     ck = c[k]
@@ -227,45 +258,45 @@ def _try(symbol, c, s, k, h1, bn, P, xv=None) -> Optional[Signal]:
     body = abs(kc - ko) / crng
     cvr = kv / base_vol
     if body < P["confirm_body_min"] or cvr < P["confirm_vol_min"]:
-        return None
+        return _rj(rej, 6, f"подтверждение слабое: тело {body:.2f} (≥{P['confirm_body_min']:g}) / объём x{cvr:.1f} (≥x{P['confirm_vol_min']:g})")
     atr = _atr(c[:k + 1])
     seg = c[s + 1:k + 1]
     if side == "LONG":
         if kc <= ko or kc <= mid:
-            return None
+            return _rj(rej, 7, "подтверждающая свеча не вернула цену выше середины диапазона")
         if any(x[4] < rl for x in seg):      # sweep bekor bo'lgan
-            return None
+            return _rj(rej, 7, "снос отменён: закрытие ниже диапазона после сноса")
         ext = min(x[3] for x in c[s:k + 1])
         entry, sl = kc, ext - 0.2 * atr
         tp1, tp2 = rh, rh + width
         if entry >= tp1:
-            return None
+            return _rj(rej, 8, "вход уже выше цели TP1")
     else:
         if kc >= ko or kc >= mid:
-            return None
+            return _rj(rej, 7, "подтверждающая свеча не вернула цену ниже середины диапазона")
         if any(x[4] > rh for x in seg):
-            return None
+            return _rj(rej, 7, "снос отменён: закрытие выше диапазона после сноса")
         ext = max(x[2] for x in c[s:k + 1])
         entry, sl = kc, ext + 0.2 * atr
         tp1, tp2 = rl, rl - width
         if entry <= tp1:
-            return None
+            return _rj(rej, 8, "вход уже ниже цели TP1")
 
     risk = abs(entry - sl)
     if risk <= 0:
-        return None
+        return _rj(rej, 8, "нулевой риск")
     risk_pct = risk / entry * 100
     if risk_pct > P["max_risk_pct"]:
-        return None
+        return _rj(rej, 9, f"риск {risk_pct:.1f}% > {P['max_risk_pct']:g}%")
     rr1 = abs(tp1 - entry) / risk
     rr2 = abs(tp2 - entry) / risk
     if rr1 < P["min_rr1"] or rr2 < P["min_rr2"]:
-        return None
+        return _rj(rej, 9, f"RR слабое: TP1 {rr1:.1f} / TP2 {rr2:.1f} (нужно ≥{P['min_rr1']:g} / ≥{P['min_rr2']:g})")
 
     # MSS / FVG
     mss, fvg = _structure(side, c, s, k)
     if P.get("require_structure") and not (mss or fvg):
-        return None
+        return _rj(rej, 10, "нет MSS/FVG (структура обязательна)")
 
     # ---- ball
     score = 50
@@ -323,8 +354,38 @@ def _try(symbol, c, s, k, h1, bn, P, xv=None) -> Optional[Signal]:
             score += 7
             why.append(f"{P['htf_label']}: тренд совпадает с направлением")
 
+    # v7.3: HTF trend chizig'i (lower highs / higher lows). LONG: pasayuvchi qarshilik, SHORT: o'suvchi qo'llab-quvvatlash.
+    tr = tl = lb = None
+    if C.AMD_TREND_LINE:
+        tcx = _trend_line(h1, kc, side == "LONG")
+        if tcx:
+            tr, tl, lb = tcx["trend"], tcx["line"], tcx["broken"]
+            bonus = float(C.AMD_TREND_BONUS)
+            lname = "нисходящей" if side == "LONG" else "восходящей"
+            lnom = "нисходящая" if side == "LONG" else "восходящая"
+            if tl is not None and lb:
+                score += bonus
+                why.append(f"Линия тренда {P['htf_label']}: пробой {lname} линии ({tl:.6g})")
+            elif tcx["against"]:
+                if tl is not None and lb is False:
+                    if C.AMD_TREND_BLOCK:
+                        return _rj(rej, 10, f"против {P['htf_label']} тренда: {lnom} линия не пробита")
+                    score -= bonus
+                    why.append(f"Против {P['htf_label']} тренда, {lnom} линия {tl:.6g} не пробита")
+                else:
+                    score -= bonus / 2
+                    why.append(f"Против {P['htf_label']} тренда (EMA20/50 {tcx['gap']:+.1f}%)")
+            else:
+                if tcx["trend"] != "flat":
+                    score += bonus / 2
+                    why.append(f"По {P['htf_label']} тренду (EMA20/50 {tcx['gap']:+.1f}%)")
+                if tl is not None:
+                    why.append(f"Линия тренда {P['htf_label']}: {tl:.6g} (ещё не пробита)" if lb is False
+                               else f"Линия тренда {P['htf_label']}: {tl:.6g}")
+
     return Signal(symbol=symbol, side=side, entry=entry, sl=sl, tp1=tp1, tp2=tp2,
-                  rr1=rr1, rr2=rr2, risk_pct=risk_pct, score=max(0, min(score, 100)),
+                  trend=tr, trend_line=tl, line_broken=lb,
+                  rr1=rr1, rr2=rr2, risk_pct=risk_pct, score=max(0, min(int(round(score)), 100)),
                   range_high=rh, range_low=rl, ts=ck[0], reasons=why,
                   candles=c[max(0, k - 59):k + 1], tf=P["label"],
                   sweep_i=s - max(0, k - 59), range_i=max(0, w0 - max(0, k - 59)),
@@ -529,7 +590,7 @@ def _fresh(sig: Signal, P: dict) -> bool:
 def _scan_one(sym: str, P: dict):
     """Bitta coin: (ma'lumot olindimi, Signal|None, eskirgan-mi). Xato butun skanni to'xtatmaydi."""
     try:
-        c = bybit_klines(sym, P["tf"], 200)
+        c = bybit_klines(sym, P["tf"], min(1000, max(200, int(C.AMD_HISTORY_BARS))))   # v7.3: 200 -> 500
         time.sleep(P["req_sleep"])
         if not c:
             return False, None, False
@@ -537,7 +598,7 @@ def _scan_one(sym: str, P: dict):
         # 1-bosqich: arzon filtr; 2-bosqich: trend + boshqa birjalar hajmi bilan tasdiq
         if not analyze(sym, c, min_score=P["min_score"] - EXTRA_SCORE_MAX, P=P):
             return True, None, False
-        h1 = bybit_klines(sym, P["htf"], 80)
+        h1 = bybit_klines(sym, P["htf"], 150)      # v7.3: trend chizig'i uchun >=55, ko'proq tarix (150)
         h1 = h1[:-1] if h1 else None
         xv = None
         if C.AMD_XEX_VOLUME and C.XEX_ENABLED:          # v7.2: faqat 1-bosqichdan o'tganlar uchun (kam)
@@ -736,3 +797,73 @@ def check(symbol: str, P: Optional[dict] = None) -> Optional[dict]:
         "state": state(c, P),
         "candles": c[-60:],
     }
+
+
+# ------------------------------------------------------------ v7.3: nega signal yo'q?
+def why(symbol: str, P: Optional[dict] = None, bars: int = 1000, steps: int = 500,
+        c: Optional[List[Candle]] = None) -> Optional[dict]:
+    """/amd_why: oxirgi `steps` ta YOPILGAN shamda AMD nega signal bermaganini sanaydi.
+    Har sham uchun barcha masshtab (1x/2x/3x) va sweep o'rinlari sinab ko'riladi; eng uzoqqa borgan rad sababi hisoblanadi
+    (qaysi shart setapni to'xtatgani). HTF trend/Binance ballari kiritilmaydi — faqat 1-bosqich shartlari va skor.
+    `c` — tayyor shamlar (test uchun); aks holda Bybit tarixi olinadi."""
+    import re
+    P = P or CFG
+    if c is None:
+        c = bybit_klines_history(symbol, P["tf"], bars)
+        c = c[:-1] if c else c                      # shakllanayotgan shamni olib tashlaymiz
+    if not c or len(c) < P["range_n"] + P["base_n"] + 10:
+        return None
+    thr = P["min_score"]
+    L = max(1, int(C.AMD_SWEEP_LOOKBACK))
+    stats: Dict[str, dict] = {}
+    passed = low = 0
+    first = max(P["range_n"] + P["base_n"] + 8, len(c) - steps)
+    checked = 0
+    for k in range(first, len(c)):
+        w = c[max(0, k - 400):k + 1]
+        kk = len(w) - 1
+        best_stage, best_msg, best_sig = -1, None, None
+        for P2 in _scales(P):
+            if len(w) < P2["range_n"] + P2["base_n"] + 6:
+                continue
+            for s in range(kk - 1, kk - 1 - L, -1):
+                rej: list = []
+                sig = _try(symbol, w, s, kk, None, None, P2, None, rej)
+                if sig:
+                    if best_sig is None or sig.score > best_sig.score:
+                        best_sig = sig
+                else:
+                    for st, msg in rej:
+                        if st > best_stage:
+                            best_stage, best_msg = st, msg
+        checked += 1
+        if best_sig is not None:
+            if best_sig.score >= thr:
+                passed += 1
+                continue
+            low += 1
+            reason = f"скор {best_sig.score} < {thr} (сетап найден, не хватило баллов)"
+        else:
+            reason = best_msg or "нет данных"
+        key = re.sub(r"[-+]?\d+(?:[.,]\d+)?", "#", reason)
+        d = stats.setdefault(key, {"n": 0, "ts": w[-1][0], "ex": reason})
+        d["n"] += 1
+    return {"symbol": symbol, "tf": P["label"], "checked": checked, "passed": passed, "low_score": low,
+            "stats": sorted(stats.values(), key=lambda x: -x["n"]), "bars": len(c)}
+
+
+def format_why(r: dict) -> str:
+    off = C.STATS_TZ_OFFSET * 3600
+
+    def hm(ms):
+        return time.strftime("%d.%m %H:%M", time.gmtime(ms / 1000 + off))
+    lines = [f"🔬 {r['symbol']} [{r['tf']}]: почему не было AMD-сигнала",
+             f"Проверено свечей: {r['checked']} (история {r['bars']}) · сигнал прошёл порог: {r['passed']}", ""]
+    if not r["stats"]:
+        lines.append("Отказов нет — все проверенные свечи дали сигнал.")
+        return "\n".join(lines)
+    lines.append("На каком шаге setup останавливался (свечей · первый пример):")
+    for d in r["stats"][:8]:
+        lines.append(f"• ×{d['n']} — {d['ex']}\n   ({hm(d['ts'])})")
+    lines.append("\nПороги: /params → «AMD: фильтры». «Широкие диапазоны» и «Сноса назад» расширяют поиск.")
+    return "\n".join(lines)[:3800]
