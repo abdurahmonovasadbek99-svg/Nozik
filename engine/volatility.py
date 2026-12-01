@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import logging
 
-from signals.amd_volume import bybit_klines
+from engine.bybit import bybit_klines
 
 logger = logging.getLogger("nozik.btc")
 

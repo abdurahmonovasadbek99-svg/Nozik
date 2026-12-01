@@ -1,5 +1,5 @@
 """
-Signal Evaluator (AMD) — barcha taymfreymlar (15m, 1h, 4h, 1d) uchun BITTA jadval.
+Signal Evaluator — Pump/Dump signallari (tf='pump') uchun jadval va baholash.
 
 Har yuborilgan signal bazaga yoziladi, keyingi YOPILGAN shamlar kuzatiladi va natija
 R (risk birligi) da hisoblanadi. Qoidalar — engine/sim.py (backtest bilan bir xil).
@@ -87,7 +87,7 @@ def _init():
 
 # ------------------------------------------------------------------ yozish
 def record_signal(sig, sent_ts=None) -> int:
-    """sig: signals.amd_volume.Signal (sig.tf = '15m' | '1h' | '4h' | '1d').
+    """sig: signal obyekti (pump_detector.Alert; sig.tf = 'pump').
     Qaytaradi: sent_ts (soniya) — Mini App havolasi (symbol + sent_ts) shu bilan signalni topadi."""
     sent_ts = int(sent_ts) if sent_ts else int(time.time())
     with db.tx() as conn:
@@ -260,7 +260,7 @@ def get_stats(tf: str) -> dict:
 def get_stats_since(seconds_ago: int, tf: Optional[str] = None,
                     exclude_tf: Optional[str] = None) -> dict:
     """tf — faqat shu taymfreym; exclude_tf — shu taymfreymni hisobdan chiqarish
-    (AMD statistikasi pump/dump detektori bilan aralashmasligi uchun)."""
+    (tf bo'yicha filtr uchun)."""
     cutoff = int(time.time()) - seconds_ago
     if tf:
         tf_sql, tf_args = "AND tf=?", (tf,)

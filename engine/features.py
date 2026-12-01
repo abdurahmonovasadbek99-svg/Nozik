@@ -2,7 +2,7 @@
 engine/features.py  (v7.0)
 Signal aniqligini HAQIQATAN oshirish uchun o'lchov vositasi.
 
-Har yuborilgan signal bilan birga uning ko'rsatkichlari (hajm, taker, OI, funding, L/S, MSS/FVG ...)
+Har yuborilgan pump/dump signali bilan birga uning ko'rsatkichlari (hajm, taker, OI, funding, L/S ...)
 bazaga yoziladi. Signal yopilgach /features buyrug'i har ko'rsatkichni ikkiga bo'ladi
 (medianadan yuqori / past yoki ha / yo'q) va har guruhning win-rate hamda o'rtacha R sini
 solishtiradi. Shunda qaysi filtr haqiqatan ishlayotgani, qaysi biri shunchaki shovqin ekani ko'rinadi
@@ -29,17 +29,13 @@ _READY = False
 PUMP_KEYS = ["score", "vol_x", "peak_x", "ch5", "ch15", "oi_chg", "ext", "retr", "pressure", "breakout",
              "btc_conflict", "corr", "resid", "funding", "spread", "ob_share", "taker", "crowd", "liq_with",
              "move_atr", "risk_pct", "has_tp3"]
-AMD_KEYS = ["score", "sweep_x", "confirm_x", "acc_ratio", "range_pct", "risk_pct", "mss", "fvg",
-            "bn_ok", "htf_ok", "ctx_adj"]
 
 LABELS = {
     "score": "скор", "vol_x": "объём ×", "peak_x": "пик объёма ×", "ch5": "движение 5м %", "ch15": "движение 15м %",
     "oi_chg": "OI %", "ext": "уже ушла %", "retr": "откат", "pressure": "давление", "breakout": "пробой диапазона",
     "btc_conflict": "против BTC", "corr": "corr BTC", "resid": "своё движение %", "funding": "funding %",
     "spread": "спред %", "ob_share": "стакан", "taker": "тейкеры", "crowd": "L/S толпа", "liq_with": "ликвидации $",
-    "move_atr": "движение/ATR", "risk_pct": "риск %", "has_tp3": "есть TP3", "sweep_x": "объём sweep ×",
-    "confirm_x": "объём подтв. ×", "acc_ratio": "объём накопл.", "range_pct": "диапазон %", "mss": "MSS", "fvg": "FVG",
-    "bn_ok": "Binance ✓", "htf_ok": "тренд HTF ✓", "ctx_adj": "контекст ±", "hour": "час (UTC)", "long": "LONG",
+    "move_atr": "движение/ATR", "risk_pct": "риск %", "has_tp3": "есть TP3", "hour": "час (UTC)", "long": "LONG",
 }
 
 
@@ -63,11 +59,9 @@ def _clean(v):
 
 
 def extract(sig) -> Dict[str, object]:
-    """Alert (pump) yoki Signal (AMD) dan ko'rsatkichlar lug'ati."""
-    is_pump = hasattr(sig, "kind")
-    keys = PUMP_KEYS if is_pump else AMD_KEYS
+    """Alert (pump/dump) dan ko'rsatkichlar lug'ati."""
     f: Dict[str, object] = {}
-    for k in keys:
+    for k in PUMP_KEYS:
         if k == "has_tp3":
             f[k] = getattr(sig, "tp3", None) is not None
         elif k == "breakout":
@@ -179,11 +173,7 @@ async def cmd_features(update, context):
     user = update.effective_user
     if user is None or user.id not in ADMIN_CHAT_IDS:
         return
-    tf = (context.args[0].lower() if context.args else "pump")
-    if tf not in ("pump", "15m", "1h", "4h", "1d"):
-        await update.message.reply_text("Использование: /features [pump|15m|1h|4h|1d]")
-        return
-    text = await asyncio.to_thread(report_text, tf)
+    text = await asyncio.to_thread(report_text, "pump")
     await update.message.reply_text(text, parse_mode="HTML")
 
 

@@ -6,7 +6,6 @@ bu modul faqat tasdiq / ogohlantirish uchun ma'lumot beradi.
 Nega yengil (Render bepul tarifi: 0.15 CPU):
   * Har birja uchun BITTA ommaviy ticker so'rovi (~500 coin) — har XEX_REFRESH_SECONDS (60 s) da.
     Coin-coin so'rov YO'Q. Narx snapshotlari xotirada (~30 daqiqa) saqlanadi.
-  * Klaynlar (hajm tasdiqi) faqat AMD nomzodi 1-bosqichdan o'tganda (kam) olinadi.
   * Har bir birja alohida try/except ichida: biri ishlamasa (region bloki, 429, format o'zgardi) —
     qolganlari va bot ishlayveradi. Holati /settings va /xex da ko'rinadi.
 
@@ -381,93 +380,6 @@ def score_move(c: Optional[dict]) -> Tuple[int, Optional[str]]:
     if n >= 1 and ag >= 1 and a == 0:
         return -int(C.XEX_PENALTY), c["line"] + " — другие биржи идут против"
     return 0, c["line"]
-
-
-# ---------------------------------------------------------------- klaynlar (hajm tasdiqi)
-Candle = Tuple[int, float, float, float, float, float]
-_OKX_BAR = {"15m": "15m", "1h": "1H", "4h": "4H", "1d": "1D"}
-_BITGET_GRAN = {"15m": "15m", "1h": "1H", "4h": "4H", "1d": "1D"}
-
-
-def klines(exch: str, symbol: str, tf: str, limit: int = 100) -> Optional[List[Candle]]:
-    """Yopilgan shamlar (eskidan yangiga), formatlanayotgan sham OLIB TASHLANGAN. Xatoda None."""
-    info = lookup(symbol).get(exch)
-    if not info or paused(exch) > 0:
-        return None
-    nat = info["sym"]
-    try:
-        if exch == "binance":
-            d = _get("https://fapi.binance.com/fapi/v1/klines", {"symbol": nat, "interval": tf, "limit": limit})
-            rows = [(int(r[0]), float(r[1]), float(r[2]), float(r[3]), float(r[4]), float(r[5])) for r in d]
-        elif exch == "okx":
-            d = _get("https://www.okx.com/api/v5/market/candles",
-                     {"instId": nat, "bar": _OKX_BAR.get(tf, tf), "limit": min(limit, 300)})
-            rows = [(int(r[0]), float(r[1]), float(r[2]), float(r[3]), float(r[4]), float(r[5]))
-                    for r in d.get("data", [])]
-        elif exch == "bitget":
-            d = _get("https://api.bitget.com/api/v2/mix/market/candles",
-                     {"symbol": nat, "productType": "usdt-futures",
-                      "granularity": _BITGET_GRAN.get(tf, tf), "limit": min(limit, 200)})
-            rows = [(int(r[0]), float(r[1]), float(r[2]), float(r[3]), float(r[4]), float(r[5]))
-                    for r in d.get("data", [])]
-        elif exch == "gate":
-            d = _get("https://api.gateio.ws/api/v4/futures/usdt/candlesticks",
-                     {"contract": nat, "interval": tf, "limit": limit})
-            rows = [(int(r["t"]) * 1000, float(r["o"]), float(r["h"]), float(r["l"]), float(r["c"]),
-                     float(r.get("sum") or r.get("v") or 0)) for r in d]
-        else:
-            return None
-    except Exception as e:
-        _penalize(exch, e)
-        logger.debug(f"{exch} klines {symbol}: {e}")
-        return None
-    rows.sort(key=lambda x: x[0])                   # tartib — birjaga bog'liq emas
-    return rows[:-1] if len(rows) > 1 else None
-
-
-def volume_raw(symbol: str, tf: str, base_n: int, ex_list: Optional[List[str]] = None) -> Dict[str, dict]:
-    """Har birja uchun: oxirgi 4 yopilgan shamdagi eng katta hajm / baza o'rtachasi va yo'nalish (up).
-    {exch: {"ratio", "up"}}. Faqat AMD nomzodlari uchun chaqiriladi (kam so'rov). Birja javob bermasa — tushib qoladi."""
-    names = ex_list or [n for n in enabled() if n in lookup(symbol)]
-    out: Dict[str, dict] = {}
-
-    def job(n):
-        k = klines(n, symbol, tf, base_n + 12)
-        if not k or len(k) < base_n + 4:
-            return n, None
-        bbase = sum(x[5] for x in k[-(base_n + 4):-4]) / base_n
-        if bbase <= 0:
-            return n, None
-        return n, {"ratio": max(x[5] for x in k[-4:]) / bbase, "up": k[-1][4] > k[-4][4]}
-
-    if not names:
-        return out
-    with ThreadPoolExecutor(max_workers=len(names)) as ex:
-        for n, v in ex.map(job, names):
-            if v:
-                out[n] = v
-    return out
-
-
-def score_votes(raw: Dict[str, dict], side: str) -> Tuple[int, Optional[bool], str]:
-    """(ball, umumiy natija True|False|None, matn). Ball +10 dan oshmaydi (EXTRA_SCORE_MAX mos).
-    Bitta birja bo'lsa — eski Binance-only qoidasi bilan bir xil (+10 / -8 / 0)."""
-    if not raw:
-        return 0, None, ""
-    votes = {}
-    for e, v in raw.items():
-        aligned = v["up"] if side == "LONG" else (not v["up"])
-        ok = True if (v["ratio"] >= 1.5 and aligned) else False if (v["ratio"] < 1.0 or not aligned) else None
-        votes[e] = (ok, v["ratio"])
-    n = len(votes)
-    yes = sum(1 for ok, _ in votes.values() if ok is True)
-    no = sum(1 for ok, _ in votes.values() if ok is False)
-    txt = " · ".join(f"{LABEL[e]} {'✓' if ok else '✗' if ok is False else '·'}x{r:.1f}" for e, (ok, r) in votes.items())
-    if yes / n >= 0.5 and yes > no:
-        return 10, True, f"Объём на биржах подтвердил: {txt}"
-    if no / n >= 0.5 and no > yes:
-        return -8, False, f"Объём на биржах не подтвердил: {txt}"
-    return 0, None, f"Объём на биржах неоднозначен: {txt}"
 
 
 # ---------------------------------------------------------------- holat (/settings, /xex)

@@ -5,7 +5,7 @@ Bot parametrlarini Telegram ICHIDAN o'zgartirish — Render'ga kirmasdan, redepl
 Qanday ishlaydi:
   * Standart qiymat = kod / Render env (bot ishga tushganda o'qilgan qiymat).
   * Telegram'dan o'zgartirilgan qiymat bazaga (runtime_settings jadvali) yoziladi va
-    DARHOL ishlaydi (config moduli + AMD profillari yangilanadi).
+    DARHOL ishlaydi (config moduli yangilanadi).
   * Bot qayta ishga tushsa — saqlangan qiymatlar bazadan qaytadan qo'llanadi.
     DIQQAT: DATABASE_URL (PostgreSQL) bo'lmasa SQLite har redeploy'da o'chadi — sozlamalar ham.
   * Bazadagi qiymat Render env'dan USTUN turadi. "♻️ По умолчанию" — qiymatni bazadan o'chiradi.
@@ -38,48 +38,17 @@ class P:
     restart: bool = False   # True: faqat qayta ishga tushganda qo'llanadi
 
 
-G_AMD = "📈 AMD: основное"
-G_AMD2 = "🔬 AMD: тонкая настройка (15m)"
 G_PD = "🚀 Pump/Dump: пороги"
 G_PDX = "🎯 Pump/Dump: SL / TP / пауза"
 G_PDF = "🛡 Pump/Dump: фильтры"
 G_XEX = "🌐 Биржи и охват"
 G_MISC = "🧰 Прочее"
 
-GROUPS = [G_AMD, G_AMD2, G_PD, G_PDX, G_PDF, G_XEX, G_MISC]
+GROUPS = [G_PD, G_PDX, G_PDF, G_XEX, G_MISC]
 
 REGISTRY: List[P] = [
-    # ---------------- AMD: основное ----------------
-    P("ALERT_THRESHOLD", "int", G_AMD, "Мин. скор 15m", "Минимальный скор AMD-сигнала 15m (0-100). Выше = меньше, но качественнее сигналов.", 30, 100, 2),
-    P("SWING_ALERT_THRESHOLD", "int", G_AMD, "Мин. скор 1h/4h", "Минимальный скор для 1h/4h сигналов.", 30, 100, 2),
-    P("ALERT_COOLDOWN_SECONDS", "int", G_AMD, "Cooldown (сек)", "Пауза по одной монете после сигнала 15m, секунды (7200 = 2 ч).", 0, 172800, 1800),
-    P("MAX_RISK_PCT", "float", G_AMD, "Макс. риск %", "Если расстояние до SL больше этого % — сигнал пропускается (15m).", 0.5, 20, 0.5),
-    P("SCAN_INTERVAL_SECONDS", "int", G_AMD, "Скан 15m (сек)", "Как часто сканировать рынок (AMD 15m).", 60, 3600, 60),
-    P("REQUIRE_STRUCTURE", "bool", G_AMD, "MSS/FVG обязательны", "Вкл: без MSS/FVG сигнал не отправляется. Выкл: влияет только на скор."),
-    P("USE_BTC_FILTER", "bool", G_AMD, "BTC-фильтр", "Блокировать сигналы против сильного движения BTC."),
-    P("MIN_24H_TURNOVER_USDT", "float", G_AMD, "Мин. оборот 24ч", "Мин. суточный оборот монеты, USDT (можно писать 500k, 2m).", 0, 1e10, 100000),
-    P("MAX_24H_TURNOVER_USDT", "float", G_AMD, "Макс. оборот 24ч", "Макс. суточный оборот монеты, USDT (отсекает крупные монеты).", 0, 1e11, 50000000),
-    P("MAX_CANDIDATES_PER_SCAN", "int", G_AMD, "Монет за скан", "Сколько монет анализировать за один скан.", 10, 1000, 50),
-    P("MAX_CHASE_R", "float", G_AMD, "Не догонять (R)", "Если цена уже ушла от входа к TP больше чем на столько R — сигнал пропускается.", 0.1, 3, 0.1),
-    P("EXPIRE_CANDLES", "int", G_AMD, "Срок сигнала 15m", "Через сколько 15m-свечей сигнал считается истёкшим (48 = 12 ч).", 4, 400, 4),
-
-    # ---------------- AMD: тонкая настройка ----------------
-    P("AMD_MAX_RANGE_PCT", "float", G_AMD2, "Макс. диапазон %", "Макс. ширина зоны накопления (15m).", 1, 20, 0.5),
-    P("AMD_ACC_VOL_MAX", "float", G_AMD2, "Объём накопления ≤", "Объём в зоне накопления относительно нормы (меньше = тише).", 0.5, 3, 0.1),
-    P("AMD_SWEEP_MIN_PCT", "float", G_AMD2, "Мин. снос %", "Мин. глубина сноса ликвидности (манипуляция).", 0.01, 2, 0.05),
-    P("AMD_SWEEP_WICK_MIN", "float", G_AMD2, "Мин. тень сноса", "Мин. доля тени свечи при сносе (0-1).", 0.1, 0.9, 0.05),
-    P("AMD_SWEEP_VOL_MIN", "float", G_AMD2, "Мин. объём сноса ×", "Объём свечи сноса ≥ нормы ×N.", 1, 5, 0.1),
-    P("AMD_CONFIRM_VOL_MIN", "float", G_AMD2, "Объём подтв. ×", "Объём подтверждающей свечи ≥ нормы ×N.", 0.5, 4, 0.1),
-    P("AMD_CONFIRM_BODY_MIN", "float", G_AMD2, "Тело подтв. свечи", "Мин. доля тела подтверждающей свечи (0-1).", 0.1, 0.9, 0.05),
-    P("AMD_MULTI_SCALE", "bool", G_AMD2, "Широкие диапазоны", "Искать накопление в окнах 1x/2x/3x (8/16/24 ч на 15m), не только 8 ч."),
-    P("AMD_SWEEP_LOOKBACK", "int", G_AMD2, "Сноса назад (свечей)", "Снос ликвидности мог быть за N свечей до подтверждения.", 1, 10, 1),
-    P("AMD_SWEEP_MAX_WIDTH_FRAC", "float", G_AMD2, "Макс. снос / ширина", "Снос не глубже этой доли ширины диапазона.", 0.2, 1.5, 0.1),
-    P("AMD_TREND_LINE", "bool", G_AMD2, "Линия тренда", "Учитывать линию тренда старшего ТФ (пробой +, против тренда −)."),
-    P("AMD_TREND_BLOCK", "bool", G_AMD2, "Против тренда = отказ", "Отклонять сигнал против тренда, если линия не пробита."),
-    P("AMD_TREND_BONUS", "float", G_AMD2, "Балл линии тренда", "Бонус за пробой линии / штраф против тренда.", 0, 20, 1),
-    P("AMD_MIN_RR2", "float", G_AMD2, "Мин. RR до TP2", "Минимальное соотношение риск/прибыль до TP2.", 0.5, 4, 0.1),
-
     # ---------------- Pump/Dump: пороги ----------------
+    P("USE_BTC_FILTER", "bool", G_PD, "BTC-фильтр", "Блокировать сигналы против сильного движения BTC."),
     P("USE_PUMP_DETECTOR", "bool", G_PD, "Детектор вкл/выкл", "Включить / выключить весь pump/dump детектор."),
     P("PUMP_MOVE_5M_PCT", "float", G_PD, "Движение 5м %", "Порог движения цены за 5 минут.", 0.5, 20, 0.5),
     P("PUMP_MOVE_15M_PCT", "float", G_PD, "Движение 15м %", "Порог движения цены за 15 минут.", 0.5, 30, 0.5),
@@ -119,7 +88,6 @@ REGISTRY: List[P] = [
     P("PUMP_PRE_STANDALONE", "bool", G_PD, "Накопление отдельно", "Выкл: «накопление» не шлётся отдельным сообщением, а добавляется строкой в сигнал по этой же монете. Вкл: отдельные предупреждения (только с понятным уклоном)."),
     P("PUMP_PRE_OI_PCT", "float", G_PD, "Накопление: OI ≥ %", "Рост OI за ~15 мин, при котором шлём предупреждение.", 1, 20, 0.5),
     P("PUMP_PRE_PRICE_PCT", "float", G_PD, "Накопление: цена ≤ %", "Максимальное движение цены за 15 мин (±%), чтобы считать её «тихой».", 0.2, 5, 0.2),
-    P("AMD_USE_CTX", "bool", G_AMD2, "AMD: OI/funding/L-S", "Корректировать скор AMD-сигнала по OI, funding, L/S и тейкерам (±10 макс.)."),
     P("PUMP_TRAIL", "bool", G_PDX, "Подсказки SL/TP", "Следить за силой импульса и присылать, когда двигать SL/TP."),
     P("PUMP_TRAIL_MIN_R", "float", G_PDX, "Подсказки: мин. R", "Подсказки только когда сделка в плюсе не меньше этого R.", 0.1, 3, 0.1),
     P("PUMP_TRAIL_MAX_MSGS", "int", G_PDX, "Подсказок на сигнал", "Максимум подсказок по одному сигналу.", 1, 20, 1),
@@ -158,12 +126,10 @@ REGISTRY: List[P] = [
     P("XEX_BONUS", "int", G_XEX, "Pump: бонус за биржи", "Баллы, если движение подтверждено на ≥2 других биржах.", 0, 20, 1),
     P("XEX_PENALTY", "int", G_XEX, "Pump: штраф за биржи", "Баллы минус, если движение только на Bybit или другие биржи идут против.", 0, 30, 1),
     P("XEX_REJECT_ONLY_BYBIT", "bool", G_XEX, "Отклонять «только Bybit»", "Строгий режим: если ≥2 других бирж не подтверждают движение — сигнал отклоняется."),
-    P("AMD_XEX_VOLUME", "bool", G_XEX, "AMD: объём на биржах", "AMD проверяет объём не только на Binance, но и на OKX, Bitget, Gate."),
 
     # ---------------- Прочее ----------------
     P("PUMP_SEND_CHART", "bool", G_MISC, "График в сигнале", "Прикреплять картинку-график к pump/dump сигналу."),
     P("REPLY_TO_SIGNAL", "bool", G_MISC, "Ответ на сигнал", "TP/SL/изменения приходят reply на исходный сигнал."),
-    P("SCAN_WORKERS", "int", G_MISC, "Потоков AMD-скана", "Сколько запросов к Bybit одновременно при AMD-скане (больше = быстрее; 6 безопасно, не выше 10).", 1, 10, 1),
     P("PUMP_WORKERS", "int", G_MISC, "Потоков pump-скана", "Сколько монет pump-детектор проверяет параллельно.", 1, 8, 1),
     P("USE_LIQ_STREAM", "bool", G_MISC, "Поток ликвидаций", "Подключение к потоку ликвидаций Binance (вступает в силу после перезапуска).", restart=True),
     P("PIN_ACTIVE_SIGNALS", "bool", G_MISC, "Закреп сигналов", "Закреплять открытый сигнал (нужны права pin)."),
@@ -175,39 +141,13 @@ REGISTRY: List[P] = [
 BY_KEY: Dict[str, P] = {p.key: p for p in REGISTRY}
 INDEX: Dict[str, int] = {p.key: i for i, p in enumerate(REGISTRY)}
 
-# config kaliti -> amd_volume.CFG kaliti (15m), shuningdek swing profillari (SW=True)
-_CFG_MAP: Dict[str, Tuple[str, bool]] = {
-    "ALERT_THRESHOLD": ("min_score", False),
-    "ALERT_COOLDOWN_SECONDS": ("cooldown_sec", False),
-    "MAX_RISK_PCT": ("max_risk_pct", False),
-    "REQUIRE_STRUCTURE": ("require_structure", True),
-    "MIN_24H_TURNOVER_USDT": ("min_turnover", True),
-    "MAX_24H_TURNOVER_USDT": ("max_turnover", True),
-    "MAX_CANDIDATES_PER_SCAN": ("max_symbols", True),
-    "MAX_CHASE_R": ("max_chase_r", True),
-    "EXPIRE_CANDLES": ("expire_candles", False),
-    "FEE_PCT": ("fee_pct", True),
-    "SLIPPAGE_PCT": ("slip_pct", True),
-    "AMD_MAX_RANGE_PCT": ("max_range_pct", False),
-    "AMD_ACC_VOL_MAX": ("acc_vol_max", False),
-    "AMD_SWEEP_MIN_PCT": ("sweep_min_pct", False),
-    "AMD_SWEEP_WICK_MIN": ("sweep_wick_min", False),
-    "AMD_SWEEP_VOL_MIN": ("sweep_vol_min", False),
-    "AMD_CONFIRM_VOL_MIN": ("confirm_vol_min", False),
-    "AMD_CONFIRM_BODY_MIN": ("confirm_body_min", False),
-    "AMD_MIN_RR2": ("min_rr2", False),
-    "AMD_SWEEP_MAX_WIDTH_FRAC": ("sweep_max_width_frac", False),
-}
-
 # Ishlayotgan job'larni qayta rejalashtirish kerak bo'lgan parametrlar: kalit -> (job nomi, min interval)
 _JOBS = {
-    "SCAN_INTERVAL_SECONDS": ("background_scan", 30),
     "PUMP_SCAN_INTERVAL_SECONDS": ("pump_scan", 30),
 }
 
 # (past, yuqori) juftliklar: past < yuqori bo'lishi shart
 _PAIRS = [
-    ("MIN_24H_TURNOVER_USDT", "MAX_24H_TURNOVER_USDT"),
     ("PUMP_MIN_TURNOVER_USDT", "PUMP_MAX_TURNOVER_USDT"),
     ("PUMP_CORR_LOW", "PUMP_CORR_HIGH"),
     ("PUMP_OB_BAD", "PUMP_OB_GOOD"),
@@ -220,24 +160,13 @@ _warned_sqlite = [False]
 
 
 # ---------------------------------------------------------------- qiymatlar
-def _modules():
-    from signals import amd_volume as A
-    from signals import amd_swing as S
-    return A, S
-
-
 def _capture_defaults():
     """Standart qiymatlar: override qo'llashdan OLDIN kod/env'dan olingan qiymat."""
-    A, S = _modules()
     for p in REGISTRY:
         if p.key in _DEFAULTS:
             continue
         if hasattr(C, p.key):
             _DEFAULTS[p.key] = getattr(C, p.key)
-        elif p.key == "SWING_ALERT_THRESHOLD":
-            _DEFAULTS[p.key] = S.MIN_SCORE
-        elif p.key in _CFG_MAP:
-            _DEFAULTS[p.key] = A.CFG[_CFG_MAP[p.key][0]]
         else:
             logger.warning("Parametr topilmadi: %s", p.key)
 
@@ -265,17 +194,6 @@ def overridden_count() -> int:
 def _push(key: str, val):
     """Qiymatni jonli tizimga qo'llash."""
     setattr(C, key, val)
-    A, S = _modules()
-    if key in _CFG_MAP:
-        cfg_key, also_swing = _CFG_MAP[key]
-        A.CFG[cfg_key] = val
-        if also_swing:
-            for prof in S.PROFILES.values():
-                prof[cfg_key] = val
-    if key == "SWING_ALERT_THRESHOLD":
-        S.MIN_SCORE = int(val)
-        for prof in S.PROFILES.values():
-            prof["min_score"] = int(val)
 
 
 def fmt(p: P, v) -> str:
@@ -569,7 +487,7 @@ async def cmd_set(update, context):
     if len(args) < 2:
         await update.message.reply_text(
             "Использование: /set ИМЯ ЗНАЧЕНИЕ\n"
-            "Примеры:\n/set PUMP_MIN_SCORE 75\n/set PUMP_STRICT off\n/set MIN_24H_TURNOVER_USDT 300k\n\n"
+            "Примеры:\n/set PUMP_MIN_SCORE 75\n/set PUMP_STRICT off\n/set PUMP_MIN_TURNOVER_USDT 300k\n\n"
             "Список параметров и кнопки: /params"
         )
         return
