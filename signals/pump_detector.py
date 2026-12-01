@@ -1,6 +1,6 @@
 """
 signals/pump_detector.py
-PUMP / DUMP DETEKTORI — AMD strategiyasidan ALOHIDA modul.
+PUMP / DUMP DETEKTORI.
 
 AMD "sweep'dan keyingi qaytish"ni qidiradi, shuning uchun to'g'ri yo'nalishda uchib ketgan
 coinlarni ko'rmaydi. Bu modul aynan shularni ushlaydi: qisqa vaqtda keskin narx harakati
@@ -13,10 +13,10 @@ Ikki bosqich (API yukini kam ushlash uchun):
   2) Nomzodlar uchun 1m shamlar: hajm sakrashi, qaytish (retrace), "kech qolganlik" va
      ball (0-100) hisoblanadi. Ball PUMP_MIN_SCORE dan past bo'lsa — xabar yuborilmaydi.
 
-Natijalar `signals` jadvaliga tf="pump" bilan yoziladi (AMD statistikasi bilan ARALASHMAYDI)
+Natijalar `signals` jadvaliga tf="pump" bilan yoziladi
 va 5m shamlar bilan kuzatiladi (engine/evaluator.py, engine/sim.py qoidalari).
 
-Muhim: bu "AMD signal" emas, impuls ogohlantirishi. Taxminiy SL = impuls yarmi, TP1 = 1R, TP2 = 2R.
+Muhim: bu impuls ogohlantirishi. Taxminiy SL = impuls yarmi, TP1 = 1R, TP2 = 2R.
 
 Barcha funksiyalar sinxron. Async koddan: await asyncio.to_thread(...)
 """
@@ -36,7 +36,7 @@ from typing import Deque, Dict, List, Optional, Tuple
 import config as C
 from engine import db, sim
 from engine.volatility import conflicts_with_btc_regime, get_btc_regime
-from signals import amd_volume as A
+from engine import bybit as A
 
 logger = logging.getLogger("nozik.pump")
 
@@ -1035,9 +1035,21 @@ def _pct(a: Alert, v: float) -> str:
     return f"{(v - a.entry) / a.entry * 100:+.2f}%"
 
 
+def grade_of(score: int):
+    """(harf, rang) — signal sifati bahosi."""
+    if score >= 85:
+        return "A+", "#2ecc71"
+    if score >= 75:
+        return "A", "#2ecc71"
+    if score >= 65:
+        return "B", "#f5b942"
+    if score >= 55:
+        return "C", "#f08a4b"
+    return "D", "#e5484d"
+
+
 def format_alert(a: Alert) -> str:
     """Ixcham pump/dump kartasi (Telegram HTML)."""
-    from engine.chart import grade_of
     from engine.tg import p
     from engine.trail import bar
     up = a.kind == "PUMP"
@@ -1541,7 +1553,7 @@ async def cmd_pd_stats(update, context):
     bs = st["by_status"]
     pf = st["profit_factor"] if st["profit_factor"] is not None else "—"
     text = (
-        "📈 Статистика pump/dump (после издержек, отдельно от AMD):\n\n"
+        "📈 Статистика pump/dump (после издержек):\n\n"
         f"Закрытых: {st['total_closed']}\n"
         f"Прибыльных: {st['wins']} ({st['winrate_pct']}%)\n"
         f"Итого: {st['total_r']:+.2f}R (до издержек {st['gross_total_r']:+.2f}R)\n"
@@ -1631,7 +1643,7 @@ def settings_text() -> str:
         f"макс. {C.PUMP_MAX_ALERTS_PER_HOUR}/час · пауза после {C.PUMP_PAUSE_AFTER_SL} SL\n"
         f"Контекст: тейкеры+L/S {'да' if C.PUMP_USE_CTX else 'нет'} · ликвидации "
         f"{('онлайн' if _liq_on() else 'нет связи') if C.PUMP_USE_LIQ else 'выкл'} · "
-        f"накопление (OI↑, цена тихо): {'да' if C.PUMP_PRE else 'нет'} · AMD-контекст: {'да' if C.AMD_USE_CTX else 'нет'}\n"
+        f"накопление (OI↑, цена тихо): {'да' if C.PUMP_PRE else 'нет'}\n"
         f"Подсказки SL/TP: {'да' if C.PUMP_TRAIL else 'нет'} · reply: {'да' if C.REPLY_TO_SIGNAL else 'нет'} · "
         f"закреп: {'да' if C.PIN_ACTIVE_SIGNALS else 'нет'}\n"
     )
