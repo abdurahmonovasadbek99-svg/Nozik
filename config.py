@@ -1,5 +1,5 @@
 """
-Nozik Bot v4 (AMD) - Configuration
+Nozik Bot v8 (Pump/Dump) - Configuration
 Barcha maxfiy kalitlar Render.com Environment Variables orqali beriladi.
 Hech qachon kalitlarni kodga yozmang!
 """
@@ -37,22 +37,13 @@ def _i(name: str, default: str) -> int:
 TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 ADMIN_CHAT_IDS = _parse_admin_ids(os.environ.get("ADMIN_CHAT_IDS", ""))
 
-# --- AMD strategiyasi ---
-ALERT_THRESHOLD = _i("ALERT_THRESHOLD", "62")
-ALERT_COOLDOWN_SECONDS = _i("ALERT_COOLDOWN_SECONDS", "7200")
-MAX_RISK_PCT = _f("MAX_RISK_PCT", "5")
-SCAN_INTERVAL_SECONDS = _i("SCAN_INTERVAL_SECONDS", "300")
 
 # MSS/FVG: 1 bo'lsa kamida bittasi bo'lmagan signal umuman yuborilmaydi.
 # 0 bo'lsa — faqat ballga ta'sir qiladi (+6 / +6 / yo'q bo'lsa -6).
-REQUIRE_STRUCTURE = os.environ.get("REQUIRE_STRUCTURE", "0") == "1"
 
 # --- Universe (v7.2): HAMMA USDT futures, 24s oboroti >= 2M (BTC/ETH/yirik coinlar ham) ---
-MIN_24H_TURNOVER_USDT = _f("MIN_24H_TURNOVER_USDT", "2000000")      # v7.2: 500K -> 2M
-MAX_24H_TURNOVER_USDT = _f("MAX_24H_TURNOVER_USDT", "100000000000") # v7.2: 300M -> deyarli cheksiz (BTC/ETH kiradi)
 # 1: BTC/ETH/SOL... kabi yirik coinlar ham skanerlanadi. 0: eski rejim (faqat kichik tokenlar).
 INCLUDE_MAJORS = os.environ.get("INCLUDE_MAJORS", "1") == "1"
-MAX_CANDIDATES_PER_SCAN = _i("MAX_CANDIDATES_PER_SCAN", "400")
 EXCLUDE_SYMBOLS = [
     s.strip() for s in os.environ.get("EXCLUDE_SYMBOLS", "").split(",") if s.strip()
 ]
@@ -60,7 +51,7 @@ EXCLUDE_SYMBOLS = [
 # --- BTC filtri ---
 USE_BTC_FILTER = os.environ.get("USE_BTC_FILTER", "1") == "1"
 
-# --- Pump/Dump detektori (AMD'dan ALOHIDA modul: signals/pump_detector.py) ---
+# --- Pump/Dump detektori (signals/pump_detector.py) ---
 USE_PUMP_DETECTOR = os.environ.get("USE_PUMP_DETECTOR", "1") == "1"
 PUMP_SCAN_INTERVAL_SECONDS = _i("PUMP_SCAN_INTERVAL_SECONDS", "90")
 PUMP_MIN_TURNOVER_USDT = _f("PUMP_MIN_TURNOVER_USDT", "2000000")      # v7.2: 1M -> 2M
@@ -120,14 +111,11 @@ SLIPPAGE_PCT = _f("SLIPPAGE_PCT", "0.07")
 # --- "Poezdga yetib olish" filtri ---
 # Signal kelgan paytdagi narx kirishdan TP tomonga shuncha R dan ko'p ketgan bo'lsa,
 # signal o'tkazib yuboriladi (kirish narxi eskirgan; RR buzilgan).
-MAX_CHASE_R = _f("MAX_CHASE_R", "0.8")
 
 # --- Signal natijasini kuzatish ---
-EXPIRE_CANDLES = _i("EXPIRE_CANDLES", "48")          # 15m uchun: 48 = 12 soat
 EVAL_CHECK_INTERVAL_SECONDS = _i("EVAL_CHECK_INTERVAL_SECONDS", "300")
 
 # --- Backtest ---
-BACKTEST_BARS = _i("BACKTEST_BARS", "3000")          # 15m uchun ~31 kun
 BACKTEST_TOP_N = _i("BACKTEST_TOP_N", "12")          # /backtest_top nechta token
 
 # --- Ma'lumotlar bazasi ---
@@ -200,19 +188,6 @@ PUMP_PRE_STANDALONE = os.environ.get("PUMP_PRE_STANDALONE", "0") == "1"   # 0: \
 PUMP_PRE_NOTE_TTL_SEC = _i("PUMP_PRE_NOTE_TTL_SEC", "5400")               # signalga qo'shish uchun accumulation shuncha vaqt yaroqli
 PUMP_PRE_COOLDOWN_SEC = _i("PUMP_PRE_COOLDOWN_SEC", "7200")
 PUMP_PRE_MAX_PER_HOUR = _i("PUMP_PRE_MAX_PER_HOUR", "4")
-# AMD signallariga OI / funding / L/S / taker konteksti (ballga +-, ko'pi bilan AMD_CTX_MAX_ADJ)
-AMD_USE_CTX = os.environ.get("AMD_USE_CTX", "1") == "1"
-# --- v7.3: AMD kengaytirilgan tarix + trend chizig'i ---
-AMD_HISTORY_BARS = _i("AMD_HISTORY_BARS", "500")                  # har coin uchun olinadigan shamlar (oldin 200)
-AMD_MULTI_SCALE = os.environ.get("AMD_MULTI_SCALE", "1") == "1"  # diapazonni 1x/2x/3x oynalarda qidirish (keng konsolidatsiya)
-AMD_SWEEP_LOOKBACK = _i("AMD_SWEEP_LOOKBACK", "5")                # sweep tasdiqdan necha sham oldin bo'lishi mumkin (oldin 3)
-AMD_SWEEP_MAX_WIDTH_FRAC = _f("AMD_SWEEP_MAX_WIDTH_FRAC", "0.7")  # sweep chuqurligi diapazon kengligining shu ulushidan oshmasin (oldin 0.5)
-AMD_TREND_LINE = os.environ.get("AMD_TREND_LINE", "1") == "1"    # HTF trend chizig'i (lower highs / higher lows) ball va kartada
-AMD_TREND_BLOCK = os.environ.get("AMD_TREND_BLOCK", "0") == "1"  # 1 = trendga qarshi va chiziq buzilmagan signalni rad etish
-AMD_TREND_BONUS = _f("AMD_TREND_BONUS", "8")                     # trend chizig'i buzilsa +ball; trendga qarshi bo'lsa -shu ball
-AMD_CTX_MAX_ADJ = _i("AMD_CTX_MAX_ADJ", "10")
-AMD_FUNDING_CROWDED = _f("AMD_FUNDING_CROWDED", "0.10")              # % — signal tomonida funding shundan yuqori: olomon, -5
-AMD_FUNDING_FUEL = _f("AMD_FUNDING_FUEL", "0.05")                    # % — qarshi tomonda shuncha: squeeze yoqilg'isi, +3
 
 # --- v7.2: boshqa birjalar bilan solishtirish (engine/xex.py) ---
 XEX_ENABLED = os.environ.get("XEX_ENABLED", "1") == "1"
@@ -221,8 +196,6 @@ XEX_REFRESH_SECONDS = _i("XEX_REFRESH_SECONDS", "60")     # ommaviy ticker yangi
 XEX_BONUS = _i("XEX_BONUS", "6")                          # pump: harakat boshqa birjalarda ham tasdiqlansa +ball
 XEX_PENALTY = _i("XEX_PENALTY", "8")                      # pump: faqat Bybit'da yoki boshqalar qarshi bo'lsa -ball
 XEX_REJECT_ONLY_BYBIT = os.environ.get("XEX_REJECT_ONLY_BYBIT", "0") == "1"  # 1: faqat-Bybit harakat umuman rad etiladi
-AMD_XEX_VOLUME = os.environ.get("AMD_XEX_VOLUME", "1") == "1"  # AMD: hajm tasdig'i Binance+OKX+Bitget+Gate bo'yicha
 
 # --- v7.0: tezlik (parallel so'rovlar) ---
-SCAN_WORKERS = _i("SCAN_WORKERS", "4")        # AMD skanerida bir vaqtda nechta so'rov (Bybit limiti: 600/5s — 6 ta xavfsiz)
 PUMP_WORKERS = _i("PUMP_WORKERS", "3")        # pump nomzodlarini parallel tekshirish

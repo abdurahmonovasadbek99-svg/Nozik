@@ -1,3 +1,25 @@
+# v8.0: AMD to'liq olib tashlandi — faqat Pump/Dump
+
+**Olib tashlandi**
+- `signals/amd_volume.py`, `signals/amd_swing.py`, `engine/chart.py` (AMD grafigi) o'chirildi.
+- AMD joblari: 15m skan (`background_scan`), `swing_scan`, `swing_eval`, 15m `evaluate`.
+- Buyruqlar: `/scan`, `/swing`, `/check`, `/backtest`, `/backtest_top`, `/pump_stats`, `/swing_*`, `/amd_why`.
+- AMD sozlamalari: `/params` dagi "AMD" guruhlari, `config.py` dagi `ALERT_THRESHOLD`, `AMD_*`, `MIN/MAX_24H_TURNOVER_USDT`,
+  `MAX_RISK_PCT`, `SCAN_WORKERS`, `SCAN_INTERVAL_SECONDS` va boshqalar. `xex.py` dan AMD hajm tasdig'i (`klines`, `volume_raw`, `score_votes`),
+  `market_ctx.py` dan `enrich_signal` / `score_amd`, `tg.py` dan AMD kartasi va backtest matni.
+
+**O'zgardi**
+- Yangi `engine/bybit.py`: Bybit `_get`, `bybit_klines`, `bybit_klines_history`, `excluded`, `universe` (avval `amd_volume` ichida edi).
+  `pump_detector`, `market_ctx`, `volatility`, `webapp` endi shundan foydalanadi.
+- `bot.py`: menyudagi "Сканирование" -> `/pd_scan`, "Статистика" -> `/pd_stats`; `/report` va `/settings` faqat pump/dump bo'yicha.
+- `/features` endi faqat pump/dump uchun.
+- `grade_of` (A+/A/B/C/D) `pump_detector.py` ichiga ko'chirildi.
+
+**Yuklama:** 15m skaner (har skanda yuzlab coin x 500 sham), 1h/4h swing skanerlari, boshqa birjalardan AMD klaynlari va
+matplotlib AMD grafiklari yo'q. Qoldi: har 90 s da bitta tickers so'rovi + eng ko'pi `PUMP_MAX_CANDIDATES` ta nomzod uchun 1m tahlil.
+
+**Test:** sintetik Bybit javoblari bilan (jonli Bybit/Telegramda sinalmagan, telegram kutubxonasi bu muhitda yo'q edi — stub bilan import tekshirildi).
+
 # v7.3: pump/dump'dagi jiddiy xato tuzatildi + AMD kengaytirildi (ko'proq tarix, ko'p masshtab, trend chizig'i)
 
 **Pump/dump**
