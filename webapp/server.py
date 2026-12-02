@@ -68,7 +68,7 @@ def get_klines(symbol: str, interval: str, limit: int):
         hit = _CACHE.get(key)
         if hit and now - hit[0] < CACHE_TTL:
             return hit[1]
-    from signals.amd_volume import bybit_klines      # kech import: tsikl bo'lmasin
+    from engine.bybit import bybit_klines      # kech import: tsikl bo'lmasin
     data = bybit_klines(symbol, interval, limit)
     if data:
         out = [[c[0], c[1], c[2], c[3], c[4], c[5]] for c in data]
