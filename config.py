@@ -83,6 +83,11 @@ PUMP_SL_ATR = _f("PUMP_SL_ATR", "1.0")                # SL ni 1m ATR ning shunch
 PUMP_MAX_COST_R = _f("PUMP_MAX_COST_R", "0.12")       # komissiya+slippage shu R dan oshsa signal yo'q (risk juda kichik)
 PUMP_BTC_PENALTY = _i("PUMP_BTC_PENALTY", "15")       # BTC rejimiga qarshi signal ballidan ayriladigan
 PUMP_SL_COOLDOWN_SECONDS = _i("PUMP_SL_COOLDOWN_SECONDS", "3600")  # SL urgan coin+yo'nalishga qayta kirmaslik
+# --- v8.2: qarama-qarshi signal va "отскок" himoyasi ---
+PUMP_OPP_LOCK_SECONDS = _i("PUMP_OPP_LOCK_SECONDS", "3600")      # shu coinga qarama-qarshi yo'nalishda signal yuborilgach, shuncha vaqt yangi signal yo'q (0 = o'chiq)
+PUMP_OPP_MIN_SCORE = _i("PUMP_OPP_MIN_SCORE", "80")              # lock vaqtida qarama-qarshi signal faqat shu balldan yuqori bo'lsa o'tadi
+PUMP_COUNTER15_FRAC = _f("PUMP_COUNTER15_FRAC", "0.6")           # 5m 15m ga qarshi bo'lib, 15m harakat 15m-chegaraning shu ulushidan katta bo'lsa = отскок, rad (0 = o'chiq)
+PUMP_VERT_PENALTY = _f("PUMP_VERT_PENALTY", "10")                # yumshoq rejimda "вертикальный всплеск без отката" jarimasi (eski: 3)
 # --- TP3: faqat KUCHLI impulsda (3 ta TP: 40/30/30, TP1 da SL->BE, TP2 da SL->TP1) ---
 PUMP_TP3_ENABLED = os.environ.get("PUMP_TP3_ENABLED", "1") == "1"
 PUMP_TP3_RR = _f("PUMP_TP3_RR", "3")                  # TP3 = kirishdan shuncha R

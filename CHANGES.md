@@ -1,3 +1,9 @@
+# v8.2 (2026-12-03)
+- Qarama-qarshi signal bloki: coinga signal yuborilgach `PUMP_OPP_LOCK_SECONDS` (3600) davomida teskari yo'nalishdagi signal faqat ball >= `PUMP_OPP_MIN_SCORE` (80) bo'lsa o'tadi (EVAA SHORT -> 14 daq. keyin LONG muammosi).
+- Otskok filtri: 5m harakat 15m ga qarshi va 15m harakat >= `PUMP_COUNTER15_FRAC` (0.6) chegara bo'lsa — rad.
+- Yumshoq rejimda "вертикальный всплеск без отката" jarimasi 3 -> `PUMP_VERT_PENALTY` (10): pikka kirishni kamaytiradi.
+- Hammasi `/set` orqali sozlanadi.
+
 # v8.1: pump/dump o'tkazib yuborilmasin — yumshoq filtrlar, tez impuls, V-shakl, keng limitlar
 
 **Muammo (v8.0 kodini tahlil qilish):** `evaluate()` ichida ketma-ket ~20 ta QAT'IY rad etish bor edi. Ularning har biri
