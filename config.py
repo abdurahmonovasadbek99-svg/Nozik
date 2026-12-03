@@ -49,7 +49,7 @@ EXCLUDE_SYMBOLS = [
 ]
 
 # --- BTC filtri ---
-USE_BTC_FILTER = os.environ.get("USE_BTC_FILTER", "1") == "1"
+USE_BTC_FILTER = os.environ.get("USE_BTC_FILTER", "0") == "1"   # v8.3: 1 -> 0 (BTC rejimi filtri o'chirildi)
 
 # --- Pump/Dump detektori (signals/pump_detector.py) ---
 USE_PUMP_DETECTOR = os.environ.get("USE_PUMP_DETECTOR", "1") == "1"
@@ -97,7 +97,7 @@ PUMP_SEND_CHART = os.environ.get("PUMP_SEND_CHART", "1") == "1"  # xabarga grafi
 PUMP_BACKTEST_BARS = _i("PUMP_BACKTEST_BARS", "2880")         # 1m shamlar: 2880 = 2 kun (Render bepul tarifi uchun)
 
 # --- v6.4: pump/dump sifati (BTC beta/residual, spread, ATR, bosim, funding, orderbook) ---
-PUMP_USE_BTC_BETA = os.environ.get("PUMP_USE_BTC_BETA", "1") == "1"      # har coin uchun BTC korrelyatsiya/beta
+PUMP_USE_BTC_BETA = os.environ.get("PUMP_USE_BTC_BETA", "0") == "1"      # v8.3: 1 -> 0 (BTC beta/residual/flash o'chirildi)      # har coin uchun BTC korrelyatsiya/beta
 PUMP_CORR_HIGH = _f("PUMP_CORR_HIGH", "0.6")          # shundan yuqori: BTC filtri to'liq
 PUMP_CORR_LOW = _f("PUMP_CORR_LOW", "0.3")            # shundan past: coin BTC'ga bog'liq emas — BTC filtri o'chadi
 PUMP_RESID_MIN_RATIO = _f("PUMP_RESID_MIN_RATIO", "0.5")   # BTC ta'siri ayirilgach harakat chegaraning shuncha ulushidan kam bo'lsa — rad (0 = o'chiq)
@@ -159,6 +159,10 @@ PUMP_BASE_TRIM = _f("PUMP_BASE_TRIM", "0.30")                              # baz
 PUMP_ATR_WINDOW = _i("PUMP_ATR_WINDOW", "120")                             # ATR bazasi oynasi (1m shamlar); oldin 14
 PUMP_ALLOW_REVERSAL = os.environ.get("PUMP_ALLOW_REVERSAL", "0") == "1"           # 0 = 1h EMA trendiga qarshi signal HAR DOIM bloklanadi (chiziq buzilsa ham)
 PUMP_LINE_BUFFER = _f("PUMP_LINE_BUFFER", "0.01")                                 # trend chizig'i buzilishi bufer (0.01 = 1%)
+# --- v8.3: 1h trend filtri kuchaytirildi (statistika: winrate 42%, PF 0.72 — trendga qarshi signallar SL urdi) ---
+PUMP_TREND_AGAINST_PENALTY = _f("PUMP_TREND_AGAINST_PENALTY", "25")   # yumshoq rejim: 1h trendga qarshi signal jarimasi (oldin 9)
+PUMP_TREND_BROKEN_PENALTY = _f("PUMP_TREND_BROKEN_PENALTY", "12")     # trendga qarshi, lekin trend chizig'i buzilgan (oldin 5)
+PUMP_TREND_HARD = os.environ.get("PUMP_TREND_HARD", "0") == "1"       # 1 = yumshoq rejimda ham trendga qarshi signal rad etiladi
 
 # --- v6.5: signalga bog'lab yuborish, MFE/MAE, erta chiqish, SL-pauza ---
 REPLY_TO_SIGNAL = os.environ.get("REPLY_TO_SIGNAL", "1") == "1"        # TP/SL/o'zgarish xabarlari asl signalga reply bo'lib boradi

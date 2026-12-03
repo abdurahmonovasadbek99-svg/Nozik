@@ -1,4 +1,4 @@
-# Nozik Bot v8.2 (Pump/Dump)
+# Nozik Bot v8.3 (Pump/Dump)
 
 Bybit USDT-perpetual bozoridagi keskin **pump / dump** harakatlarini aniqlab, Telegram orqali signal
 (Kirish / SL / TP1 / TP2) yuboruvchi bot. v8.0 da AMD strategiyasi (15m/1h/4h/1d skanerlari) to'liq olib tashlangan.

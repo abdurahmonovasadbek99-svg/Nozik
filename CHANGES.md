@@ -1,3 +1,10 @@
+# v8.3 (2026-12-03)
+- 1h trend filtri kuchaytirildi. Sabab: statistika 33 savdo, winrate 42.4%, PF 0.72, trendga qarshi (masalan 1000RATS SHORT, trend ↑) signallar A+ bo'lib o'tib ketardi.
+- Yumshoq rejimda trendga qarshi jarima 9 -> `PUMP_TREND_AGAINST_PENALTY` (25); chiziq buzilgan bo'lsa 5 -> `PUMP_TREND_BROKEN_PENALTY` (12).
+- Yangi `PUMP_TREND_HARD` (standart 0): 1 bo'lsa trendga qarshi signal yumshoq rejimda ham RAD (reversal ruxsat + chiziq buzilgan bo'lsa o'tadi).
+- BTC filtri o'chirildi: `USE_BTC_FILTER` 1 -> 0 (BTC rejimi bloki/jarimasi), `PUMP_USE_BTC_BETA` 1 -> 0 (corr/beta/residual, BTC flash, "harakat BTC bilan tushuntiriladi" rad etishi). Qayta yoqish: `/set USE_BTC_FILTER 1`, `/set PUMP_USE_BTC_BETA 1`.
+- Hammasi `/set` orqali sozlanadi.
+
 # v8.2 (2026-12-03)
 - Qarama-qarshi signal bloki: coinga signal yuborilgach `PUMP_OPP_LOCK_SECONDS` (3600) davomida teskari yo'nalishdagi signal faqat ball >= `PUMP_OPP_MIN_SCORE` (80) bo'lsa o'tadi (EVAA SHORT -> 14 daq. keyin LONG muammosi).
 - Otskok filtri: 5m harakat 15m ga qarshi va 15m harakat >= `PUMP_COUNTER15_FRAC` (0.6) chegara bo'lsa — rad.
