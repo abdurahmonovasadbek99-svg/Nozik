@@ -610,8 +610,11 @@ def evaluate(symbol: str, c: list, oi_chg: Optional[float] = None, regime: str =
         line_txt = "нисходящей" if up else "восходящей"
         if soft:
             # v8.1: 1h trendga qarshi pump/dump (ayniqsa dump'lar) ko'pincha eng kuchli harakatlar — rad etilmaydi, ball kamayadi
+            if tc["against"] and C.PUMP_TREND_HARD and not (C.PUMP_ALLOW_REVERSAL and tc["broken"]):
+                # v8.3: 1h trendga qarshi signal yumshoq rejimda ham BLOKLANADI (chiziq buzilib, reversal ruxsat bo'lsa — o'tadi)
+                return {"alert": None, "reject": f"против 1ч тренда (EMA20/50 {tc['gap']:+.1f}%) — жёсткий фильтр тренда", "m": m}
             if tc["against"]:
-                pts_ = 5 if tc["broken"] else 9
+                pts_ = C.PUMP_TREND_BROKEN_PENALTY if tc["broken"] else C.PUMP_TREND_AGAINST_PENALTY   # v8.3: 5/9 -> 12/25
                 penalty += pts_
                 pen_reasons.append(f"−{pts_}: против 1ч тренда (EMA20/50 {tc['gap']:+.1f}%)"
                                    + (", линия тренда пробита" if tc["broken"] else ""))
