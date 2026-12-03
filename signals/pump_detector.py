@@ -174,6 +174,10 @@ def _prefilter(now: float, uni: List[Tuple[str, float, float]]) -> List[Tuple[fl
         r = 0.0
         sf = size_factor(turn)
         h5, h15 = _at(sym, 300, now, 100), _at(sym, 900, now, 150)
+        if C.PUMP_MOVE_3M_PCT > 0:            # v8.1: tez impuls (~3 daqiqa) — erta ushlash
+            h3 = _at(sym, 180, now, 70)
+            if h3 and h3[1] > 0:
+                r = max(r, abs(price / h3[1] - 1) * 100 / (C.PUMP_MOVE_3M_PCT * sf))
         if h5 and h5[1] > 0:
             r = max(r, abs(price / h5[1] - 1) * 100 / (C.PUMP_MOVE_5M_PCT * sf))
         if h15 and h15[1] > 0:
@@ -369,9 +373,24 @@ def evaluate(symbol: str, c: list, oi_chg: Optional[float] = None, regime: str =
     Sof funksiya (tarmoqsiz) — test va /pd_check uchun ham ishlatiladi."""
     sf = size_factor(turn24 or ((tk or {}).get("turn") or 0.0))      # v7.2: yirik coinlar uchun past chegara
     T5, T15, VX = C.PUMP_MOVE_5M_PCT * sf, C.PUMP_MOVE_15M_PCT * sf, C.PUMP_VOL_X
-    m: dict = {"symbol": symbol, "size_f": sf, "t5": T5, "t15": T15}
+    T3 = C.PUMP_MOVE_3M_PCT * sf
+    m: dict = {"symbol": symbol, "size_f": sf, "t5": T5, "t15": T15, "t3": T3}
     if not c or len(c) < 50:
         return {"alert": None, "reject": "недостаточно истории 1m", "m": m}
+
+    # v8.1: yumshoq rejim — ilgari qat'iy rad etilgan shartlar endi ballni kamaytiradi (signal o'tkazib yuborilmaydi)
+    soft = bool(C.PUMP_SOFT)
+    penalty = 0.0
+    pen_reasons: List[str] = []
+
+    def _gate(msg: str, pts: float):
+        """Qat'iy rejimda — rad etadi (dict qaytaradi). Yumshoq rejimda — ballni `pts` ga kamaytiradi (None)."""
+        nonlocal penalty
+        if soft:
+            penalty += pts
+            pen_reasons.append(f"−{pts:g}: {msg}")
+            return None
+        return {"alert": None, "reject": msg, "m": m}
 
     price = c[-1][4]
     last5, last15, last30 = c[-5:], c[-15:], c[-30:]
@@ -379,22 +398,30 @@ def evaluate(symbol: str, c: list, oi_chg: Optional[float] = None, regime: str =
     base = c[-(5 + nb):-5]
     ch5 = (price / last5[0][1] - 1) * 100
     ch15 = (price / last15[0][1] - 1) * 100
+    ch3 = (price / c[-3][1] - 1) * 100
     r5, r15 = abs(ch5) / T5, abs(ch15) / T15
-    m.update(price=price, ch5=ch5, ch15=ch15)
-    if max(r5, r15) < 1:
+    r3 = abs(ch3) / T3 if T3 > 0 else 0.0
+    m.update(price=price, ch5=ch5, ch15=ch15, ch3=ch3)
+    if max(r5, r15, r3) < 1:
         return {"alert": None, "reject": f"движение ниже порога ({ch5:+.1f}% / 5м, {ch15:+.1f}% / 15м)", "m": m}
 
+    # v8.1: tez impuls — 3 daqiqada kuchli harakat (5m/15m hali chegaraga yetmagan bo'lsa ham)
+    fast = r3 > max(r5, r15) and r3 >= 1
     # 5m va 15m qarama-qarshi bo'lib, 15m kattaroq bo'lsa — bu pump/dump emas, ehtimol qaytish/korreksiya
-    if ch5 * ch15 < 0 and r15 > r5:
+    if not fast and ch5 * ch15 < 0 and r15 > r5:
         return {"alert": None, "reject": f"направления 5м и 15м расходятся ({ch5:+.1f}% / {ch15:+.1f}%)", "m": m}
-    up = (ch5 if r5 >= r15 else ch15) > 0
+    up = (ch3 > 0) if fast else ((ch5 if r5 >= r15 else ch15) > 0)
     side, kind = ("LONG", "PUMP") if up else ("SHORT", "DUMP")
+    m["fast"] = fast
 
     # --- hajm
     base_v = _base_volume(base)
     if base_v <= 0:
         return {"alert": None, "reject": "нет базового объёма", "m": m}
     vol_x = (sum(x[5] for x in last5) / 5) / base_v
+    if fast:                                   # tez impulsda hajm oxirgi 3 shamdan baholanadi va ko'proq talab qilinadi
+        vol_x = max(vol_x, (sum(x[5] for x in c[-3:]) / 3) / base_v)
+        VX = max(VX, C.PUMP_FAST_VOL_X)
     peak_x = max(x[5] for x in last5) / base_v
     win_turn = sum(x[5] * x[4] for x in last5)
     m.update(vol_x=vol_x, peak_x=peak_x, win_turn=win_turn)
@@ -416,10 +443,15 @@ def evaluate(symbol: str, c: list, oi_chg: Optional[float] = None, regime: str =
     move_atr = 0.0
     if atr_base > 0:
         move_atr = max(abs(price - last5[0][1]) / atr_base,
-                       abs(price - last15[0][1]) / (atr_base * math.sqrt(3)))
+                       abs(price - last15[0][1]) / (atr_base * math.sqrt(3)),
+                       abs(price - c[-3][1]) / (atr_base * math.sqrt(0.6 * 3)))
         m["move_atr"] = move_atr
         if C.PUMP_MIN_ATR_MULT > 0 and move_atr < C.PUMP_MIN_ATR_MULT:
-            return {"alert": None, "reject": f"движение всего {move_atr:.1f}×ATR < {C.PUMP_MIN_ATR_MULT:g}×ATR — шум", "m": m}
+            msg = f"движение всего {move_atr:.1f}×ATR < {C.PUMP_MIN_ATR_MULT:g}×ATR — шум"
+            if soft and move_atr >= 0.6 * C.PUMP_MIN_ATR_MULT:
+                _gate(msg, 6)
+            else:
+                return {"alert": None, "reject": msg, "m": m}
 
     # --- kech qolganlik (30 daqiqadagi umumiy yurish)
     lo30, hi30 = min(x[3] for x in last30), max(x[2] for x in last30)
@@ -440,7 +472,9 @@ def evaluate(symbol: str, c: list, oi_chg: Optional[float] = None, regime: str =
         sg = 1 if up else -1
         if corr_w > 0 and b5m is not None and C.PUMP_BTC_FLASH_PCT > 0 and corr >= C.PUMP_CORR_HIGH \
                 and b5m * sg <= -C.PUMP_BTC_FLASH_PCT:
-            return {"alert": None, "reject": f"BTC резко против ({b5m:+.2f}% / 5м), корреляция {corr:.2f}", "m": m}
+            r_ = _gate(f"BTC резко против ({b5m:+.2f}% / 5м), корреляция {corr:.2f}", 10)
+            if r_:
+                return r_
         if corr_w > 0 and b5m is not None:
             r5 = (ch5 - beta * b5m) * sg
             r15 = ((ch15 - beta * b15m) * sg) if b15m is not None else None
@@ -448,28 +482,38 @@ def evaluate(symbol: str, c: list, oi_chg: Optional[float] = None, regime: str =
             resid = max(r5, r15 if r15 is not None else -9) * sg
             m.update(resid=resid, rres=rres)
             if C.PUMP_RESID_MIN_RATIO > 0 and rres < C.PUMP_RESID_MIN_RATIO:
-                return {"alert": None, "reject": f"движение объясняется BTC (β {beta:.1f}, corr {corr:.2f}): "
-                                                 f"собственное {rres * 100:.0f}% порога < {C.PUMP_RESID_MIN_RATIO * 100:.0f}%", "m": m}
+                msg = (f"движение объясняется BTC (β {beta:.1f}, corr {corr:.2f}): "
+                       f"собственное {rres * 100:.0f}% порога < {C.PUMP_RESID_MIN_RATIO * 100:.0f}%")
+                if soft and rres >= 0.3 * C.PUMP_RESID_MIN_RATIO:
+                    _gate(msg, 8)
+                else:
+                    return {"alert": None, "reject": msg, "m": m}
 
-    # --- impuls va qaytish
-    i_lo = min(range(len(last15)), key=lambda i: last15[i][3])
-    i_hi = max(range(len(last15)), key=lambda i: last15[i][2])
-    start, peak = last15[i_lo][3], last15[i_hi][2]
+    # --- impuls va qaytish. v8.1: toza impuls topilmasa qisqaroq oynalar (15 -> 8 -> 5 daq.) sinab ko'riladi:
+    # V-shakl (avval tushib, keyin uchgan) pump/dump ilgari "чистого импульса нет" deb o'tkazib yuborilardi.
+    iw, i_lo, i_hi = None, 0, 0
+    for n_w in (15, 8, 5):
+        w = c[-n_w:]
+        a_lo = min(range(len(w)), key=lambda i: w[i][3])
+        a_hi = max(range(len(w)), key=lambda i: w[i][2])
+        if (up and a_lo <= a_hi) or ((not up) and a_hi <= a_lo):
+            iw, i_lo, i_hi = w, a_lo, a_hi
+            break
+    if iw is None:
+        return {"alert": None, "reject": "нет чистого импульса " + ("вверх" if up else "вниз"), "m": m}
     if up:
-        if i_lo > i_hi:
-            return {"alert": None, "reject": "нет чистого импульса вверх", "m": m}
+        start, peak = iw[i_lo][3], iw[i_hi][2]
         imp = peak - start
         retr = (peak - price) / imp if imp > 0 else 1.0
     else:
-        start, peak = last15[i_hi][2], last15[i_lo][3]
-        if i_hi > i_lo:
-            return {"alert": None, "reject": "нет чистого импульса вниз", "m": m}
+        start, peak = iw[i_hi][2], iw[i_lo][3]
         imp = start - peak
         retr = (price - peak) / imp if imp > 0 else 1.0
     m["retr"] = retr
     if imp <= 0:
         return {"alert": None, "reject": "нет импульса", "m": m}
-    if retr > MAX_RETRACE:
+    max_ret = 0.5 if soft else MAX_RETRACE
+    if retr > max_ret:
         return {"alert": None, "reject": f"откат {retr * 100:.0f}% импульса — уже разворачивается", "m": m}
 
     # --- v6.4: qarshi soya (rad etilish): oxirgi 2 shamda uzun teskari soya
@@ -480,27 +524,32 @@ def evaluate(symbol: str, c: list, oi_chg: Optional[float] = None, regime: str =
                 continue
             wick = (x[2] - max(x[1], x[4])) if up else (min(x[1], x[4]) - x[3])
             if wick / rng > C.PUMP_MAX_WICK_FRAC:
-                return {"alert": None, "reject": f"длинная {'верхняя' if up else 'нижняя'} тень "
-                                                 f"({wick / rng * 100:.0f}% свечи) — отторжение уровня", "m": m}
+                r_ = _gate(f"длинная {'верхняя' if up else 'нижняя'} тень "
+                           f"({wick / rng * 100:.0f}% свечи) — отторжение уровня", 5)
+                if r_:
+                    return r_
+                break
 
     # --- vertikal "blow-off" cho'qqiga kirmaslik: impuls zinapoya (kamida bir oz orqaga qaytish) bo'lishi kerak.
     # Yo'l bo'yicha eng chuqur orqaga qaytish (running extreme'dan) impulsning PUMP_MIN_PULLBACK ulushidan kam bo'lsa —
     # bu bitta vertikal chiziq: odatda darhol 40-60% qaytadi va SL uriladi.
     if up:
-        run, dd = last15[i_lo][2], 0.0
-        for x in last15[i_lo + 1:]:
+        run, dd = iw[i_lo][2], 0.0
+        for x in iw[i_lo + 1:]:
             dd = max(dd, run - x[3])
             run = max(run, x[2])
     else:
-        run, dd = last15[i_hi][3], 0.0
-        for x in last15[i_hi + 1:]:
+        run, dd = iw[i_hi][3], 0.0
+        for x in iw[i_hi + 1:]:
             dd = max(dd, x[2] - run)
             run = min(run, x[3])
     pb = dd / imp
     m["pullback"] = pb
     if C.PUMP_STRICT and C.PUMP_MIN_PULLBACK > 0 and pb < C.PUMP_MIN_PULLBACK:
-        return {"alert": None, "reject": f"вертикальный всплеск без отката ({pb * 100:.0f}% < "
-                                         f"{C.PUMP_MIN_PULLBACK * 100:.0f}%) — вход на пике", "m": m}
+        r_ = _gate(f"вертикальный всплеск без отката ({pb * 100:.0f}% < "
+                   f"{C.PUMP_MIN_PULLBACK * 100:.0f}%) — вход на пике", 3)
+        if r_:
+            return r_
 
     # --- daraja: SL = impulsning yarmi + ATR bufer (stop-hunt shovqini), TP1 = 1R, TP2 = 2R
     atr = sum(max(x[2] - x[3], abs(x[2] - c[k - 1][4]), abs(x[3] - c[k - 1][4]))
@@ -529,14 +578,19 @@ def evaluate(symbol: str, c: list, oi_chg: Optional[float] = None, regime: str =
     m["pressure"] = aligned_p
     m["breakout"] = breakout
     if C.PUMP_STRICT:
+        checks = []
         if n_dir < 3 or (c[-2][4] > c[-2][1]) != up:
-            return {"alert": None, "reject": "нет продолжения: свечи не в сторону движения", "m": m}
+            checks.append(("нет продолжения: свечи не в сторону движения", 4))
         if aligned_p < C.PUMP_MIN_PRESSURE:
-            return {"alert": None, "reject": f"давление {'покупателей' if up else 'продавцов'} слабое ({aligned_p:+.2f} < {C.PUMP_MIN_PRESSURE:g})", "m": m}
+            checks.append((f"давление {'покупателей' if up else 'продавцов'} слабое ({aligned_p:+.2f} < {C.PUMP_MIN_PRESSURE:g})", 5))
         if oi_chg is not None and oi_chg <= -2.0:
-            return {"alert": None, "reject": f"OI {oi_chg:+.1f}% — это закрытие позиций, а не новый спрос", "m": m}
+            checks.append((f"OI {oi_chg:+.1f}% — это закрытие позиций, а не новый спрос", 6))
         if breakout is False:
-            return {"alert": None, "reject": f"нет пробоя диапазона за {C.PUMP_BREAKOUT_HOURS} ч (локальный всплеск)", "m": m}
+            checks.append((f"нет пробоя диапазона за {C.PUMP_BREAKOUT_HOURS} ч (локальный всплеск)", 5))
+        for msg_, pts_ in checks:
+            r_ = _gate(msg_, pts_)
+            if r_:
+                return r_
 
     # --- 1h trend / trend chizig'i: trendga qarshi pump/dump — ko'pincha "dead cat bounce" (SL shundan)
     # v7.3: c1h is None = 1h hali olinmagan (1-bosqich / olib bo'lmadi) -> trend tekshiruvi 2-bosqichga qoladi.
@@ -550,20 +604,33 @@ def evaluate(symbol: str, c: list, oi_chg: Optional[float] = None, regime: str =
         m["newcoin"] = True
     if tc:
         m.update(trend=tc["trend"], line_broken=tc["broken"])
-        if tc["against"] and not C.PUMP_ALLOW_REVERSAL:
-            return {"alert": None, "reject": f"против 1ч тренда (EMA20/50 {tc['gap']:+.1f}%) — развороты отключены", "m": m}
         line_txt = "нисходящей" if up else "восходящей"
-        if tc["line"] is not None and tc["broken"] is False:
-            return {"alert": None, "reject": f"против 1ч тренда: цена не пробила {line_txt} линию тренда", "m": m}
-        if tc["against"] and tc["line"] is None:
-            return {"alert": None, "reject": f"против 1ч тренда (EMA20/50 {tc['gap']:+.1f}%), линии тренда для пробоя нет", "m": m}
+        if soft:
+            # v8.1: 1h trendga qarshi pump/dump (ayniqsa dump'lar) ko'pincha eng kuchli harakatlar — rad etilmaydi, ball kamayadi
+            if tc["against"]:
+                pts_ = 5 if tc["broken"] else 9
+                penalty += pts_
+                pen_reasons.append(f"−{pts_}: против 1ч тренда (EMA20/50 {tc['gap']:+.1f}%)"
+                                   + (", линия тренда пробита" if tc["broken"] else ""))
+            elif tc["line"] is not None and tc["broken"] is False:
+                penalty += 3
+                pen_reasons.append(f"−3: цена не пробила {line_txt} линию тренда 1ч")
+        else:
+            if tc["against"] and not C.PUMP_ALLOW_REVERSAL:
+                return {"alert": None, "reject": f"против 1ч тренда (EMA20/50 {tc['gap']:+.1f}%) — развороты отключены", "m": m}
+            if tc["line"] is not None and tc["broken"] is False:
+                return {"alert": None, "reject": f"против 1ч тренда: цена не пробила {line_txt} линию тренда", "m": m}
+            if tc["against"] and tc["line"] is None:
+                return {"alert": None, "reject": f"против 1ч тренда (EMA20/50 {tc['gap']:+.1f}%), линии тренда для пробоя нет", "m": m}
 
     # --- ball
     reasons: List[str] = []
     score = 30.0                      # v6.4: 35 -> 30 (yangi ball omillari qo'shildi)
-    mr = max(r5, r15)
+    mr = max(r5, r15, r3)
     score += min(20.0, 10 + (mr - 1) * 10)
     reasons.append(f"Движение {ch5:+.1f}% / 5м, {ch15:+.1f}% / 15м")
+    if fast:
+        reasons.append(f"⚡ Быстрый импульс {ch3:+.1f}% за 3м")
     vr = vol_x / VX
     score += min(20.0, 10 + (vr - 1) * 10)
     reasons.append(f"Объём x{vol_x:.1f} (пик x{peak_x:.1f})")
@@ -595,7 +662,7 @@ def evaluate(symbol: str, c: list, oi_chg: Optional[float] = None, regime: str =
             if tc["broken"]:
                 score += 4
                 reasons.append("Пробой линии тренда 1ч")
-        else:
+        elif not soft:
             score -= 5
             reasons.append("Разворот: против 1ч EMA, но линия тренда пробита")
     if newcoin:
@@ -626,8 +693,10 @@ def evaluate(symbol: str, c: list, oi_chg: Optional[float] = None, regime: str =
         if tk_s is not None:
             m["taker"] = tk_s
             if C.PUMP_STRICT and tk_s <= C.PUMP_TAKER_REJECT:
-                return {"alert": None, "reject": f"тейкеры против движения: {tk_s * 100:.0f}% "
-                                                 f"{'покупают' if up else 'продают'} (≤{C.PUMP_TAKER_REJECT * 100:.0f}%)", "m": m}
+                r_ = _gate(f"тейкеры против движения: {tk_s * 100:.0f}% "
+                           f"{'покупают' if up else 'продают'} (≤{C.PUMP_TAKER_REJECT * 100:.0f}%)", 8)
+                if r_:
+                    return r_
             if tk_s >= C.PUMP_TAKER_GOOD:
                 score += 5
                 reasons.append(f"Тейкеры {tk_s * 100:.0f}% {'покупают' if up else 'продают'}")
@@ -665,6 +734,10 @@ def evaluate(symbol: str, c: list, oi_chg: Optional[float] = None, regime: str =
             reasons.append(xtxt)
         if xc.get("prem") is not None and abs(xc["prem"]) >= 0.5:
             reasons.append(f"Цена Bybit отличается от других бирж на {xc['prem']:+.2f}%")
+    if penalty:                       # v8.1: yumshoq rejim jarimalari
+        score -= penalty
+        reasons.extend(pen_reasons)
+        m["penalty"] = penalty
     conflict = conflicts_with_btc_regime(symbol, side, regime) and corr_w > 0
     if conflict:
         score -= C.PUMP_BTC_PENALTY * corr_w
@@ -1635,8 +1708,9 @@ def _liq_on() -> bool:
 def settings_text() -> str:
     return (
         f"🚀 <b>Pump/Dump</b>: {'вкл' if C.USE_PUMP_DETECTOR else 'выкл'} · "
-        f"скор ≥{C.PUMP_MIN_SCORE} · строгий: {'да' if C.PUMP_STRICT else 'нет'}\n"
-        f"Порог: {C.PUMP_MOVE_5M_PCT:g}%/5м или {C.PUMP_MOVE_15M_PCT:g}%/15м · объём ×{C.PUMP_VOL_X:g} · "
+        f"скор ≥{C.PUMP_MIN_SCORE} · режим: {current_mode()} · мягкие фильтры: {'да' if C.PUMP_SOFT else 'нет'}\n"
+        f"Порог: {C.PUMP_MOVE_5M_PCT:g}%/5м, {C.PUMP_MOVE_15M_PCT:g}%/15м"
+        f"{f', ⚡{C.PUMP_MOVE_3M_PCT:g}%/3м' if C.PUMP_MOVE_3M_PCT > 0 else ''} · объём ×{C.PUMP_VOL_X:g} · "
         f"оборот ≥{C.PUMP_MIN_TURNOVER_USDT / 1e6:g}M{'' if C.PUMP_MAX_TURNOVER_USDT >= 1e10 else ' до ' + format(C.PUMP_MAX_TURNOVER_USDT / 1e6, 'g') + 'M'}"
         f"{' · порог по размеру: да' if C.PUMP_SIZE_SCALE else ''}\n"
         f"Скан {C.PUMP_SCAN_INTERVAL_SECONDS} с · cooldown {C.PUMP_COOLDOWN_SECONDS // 60} мин · "
@@ -1649,6 +1723,76 @@ def settings_text() -> str:
     )
 
 
+# ------------------------------------------------------------------ v8.1: rejimlar (bir buyruq bilan)
+PRESETS: Dict[str, Dict[str, object]] = {
+    # ko'p signal: filtrlar ballni kamaytiradi, rad etmaydi; tez impuls (3 daq.) yoqilgan
+    "sensitive": {
+        "PUMP_SOFT": True, "PUMP_STRICT": True, "PUMP_MOVE_3M_PCT": 2.0, "PUMP_FAST_VOL_X": 4.0,
+        "PUMP_MOVE_5M_PCT": 2.5, "PUMP_MOVE_15M_PCT": 4.0, "PUMP_VOL_X": 2.5, "PUMP_MIN_SCORE": 55,
+        "PUMP_MIN_ATR_MULT": 2.5, "PUMP_MAX_EXT_PCT": 20.0, "PUMP_MAX_RISK_PCT": 7.0,
+        "PUMP_COOLDOWN_SECONDS": 900, "PUMP_SL_COOLDOWN_SECONDS": 3600, "PUMP_MAX_ALERTS_PER_SCAN": 4,
+        "PUMP_MAX_ALERTS_PER_HOUR": 20, "PUMP_MAX_CANDIDATES": 25, "PUMP_SCAN_INTERVAL_SECONDS": 45,
+        "PUMP_MIN_TURNOVER_USDT": 1000000.0, "PUMP_MAX_SPREAD_PCT": 0.5, "PUMP_RESID_MIN_RATIO": 0.5,
+        "PUMP_PAUSE_AFTER_SL": 4, "PUMP_PAUSE_SECONDS": 1800,
+    },
+    # o'rtacha: ko'proq signal, lekin yuqoriroq ball chegarasi
+    "balanced": {
+        "PUMP_SOFT": True, "PUMP_STRICT": True, "PUMP_MOVE_3M_PCT": 2.5, "PUMP_FAST_VOL_X": 5.0,
+        "PUMP_MOVE_5M_PCT": 3.0, "PUMP_MOVE_15M_PCT": 5.0, "PUMP_VOL_X": 3.0, "PUMP_MIN_SCORE": 62,
+        "PUMP_MIN_ATR_MULT": 3.0, "PUMP_MAX_EXT_PCT": 15.0, "PUMP_MAX_RISK_PCT": 5.0,
+        "PUMP_COOLDOWN_SECONDS": 1200, "PUMP_SL_COOLDOWN_SECONDS": 5400, "PUMP_MAX_ALERTS_PER_SCAN": 3,
+        "PUMP_MAX_ALERTS_PER_HOUR": 12, "PUMP_MAX_CANDIDATES": 20, "PUMP_SCAN_INTERVAL_SECONDS": 60,
+        "PUMP_MIN_TURNOVER_USDT": 2000000.0, "PUMP_MAX_SPREAD_PCT": 0.3, "PUMP_RESID_MIN_RATIO": 0.6,
+        "PUMP_PAUSE_AFTER_SL": 3, "PUMP_PAUSE_SECONDS": 3600,
+    },
+    # eski (v8.0) qat'iy rejim: kam, lekin tanlangan signallar
+    "strict": {
+        "PUMP_SOFT": False, "PUMP_STRICT": True, "PUMP_MOVE_3M_PCT": 0.0, "PUMP_FAST_VOL_X": 4.0,
+        "PUMP_MOVE_5M_PCT": 3.0, "PUMP_MOVE_15M_PCT": 5.0, "PUMP_VOL_X": 3.0, "PUMP_MIN_SCORE": 70,
+        "PUMP_MIN_ATR_MULT": 3.0, "PUMP_MAX_EXT_PCT": 15.0, "PUMP_MAX_RISK_PCT": 5.0,
+        "PUMP_COOLDOWN_SECONDS": 1800, "PUMP_SL_COOLDOWN_SECONDS": 7200, "PUMP_MAX_ALERTS_PER_SCAN": 2,
+        "PUMP_MAX_ALERTS_PER_HOUR": 8, "PUMP_MAX_CANDIDATES": 15, "PUMP_SCAN_INTERVAL_SECONDS": 90,
+        "PUMP_MIN_TURNOVER_USDT": 2000000.0, "PUMP_MAX_SPREAD_PCT": 0.3, "PUMP_RESID_MIN_RATIO": 0.6,
+        "PUMP_PAUSE_AFTER_SL": 3, "PUMP_PAUSE_SECONDS": 3600,
+    },
+}
+_MODE_RU = {"sensitive": "🔥 sensitive — максимум сигналов", "balanced": "⚖️ balanced — баланс",
+            "strict": "🎯 strict — только самые чёткие (как v8.0)"}
+
+
+def current_mode() -> str:
+    """Joriy sozlamalar qaysi rejimga eng yaqin (mos kelgan kalitlar soni bo'yicha)."""
+    best, bn = "custom", 0
+    for name, kv in PRESETS.items():
+        n = sum(1 for k, v in kv.items() if getattr(C, k, None) == v)
+        if n > bn:
+            best, bn = name, n
+    return best if bn >= len(PRESETS["sensitive"]) - 3 else f"custom (≈{best})"
+
+
+async def cmd_pd_mode(update, context):
+    """/pd_mode [sensitive|balanced|strict] — barcha pump/dump chegaralarini bir buyruq bilan o'rnatadi."""
+    if not _is_admin(update):
+        return
+    arg = (context.args[0].lower() if context.args else "")
+    if arg not in PRESETS:
+        lines = [f"Режим сейчас: <b>{current_mode()}</b>", ""]
+        lines += [f"• /pd_mode {k} — {_MODE_RU[k]}" for k in PRESETS]
+        lines += ["", "Режим меняет пороги, скор, лимиты и скан одной командой. Точная подстройка — /params."]
+        await update.message.reply_text("\n".join(lines), parse_mode="HTML")
+        return
+    from engine import runtime_settings as RS
+    bad = []
+    for k, v in PRESETS[arg].items():
+        ok, msg = RS.set_value(k, v, context.application)
+        if not ok:
+            bad.append(f"{k}: {msg}")
+    txt = f"✅ Режим: <b>{_MODE_RU[arg]}</b>\n\n" + settings_text()
+    if bad:
+        txt += "\n⚠️ Не применилось:\n" + "\n".join(bad[:6])
+    await update.message.reply_text(txt, parse_mode="HTML")
+
+
 def register(app):
     """bot.py main() ichida chaqiriladi."""
     from telegram.ext import CommandHandler
@@ -1658,6 +1802,7 @@ def register(app):
     app.add_handler(CommandHandler("pd_detail", cmd_pd_detail))
     app.add_handler(CommandHandler("pd_backtest", cmd_pd_backtest))
     app.add_handler(CommandHandler("pd_why", cmd_pd_why))
+    app.add_handler(CommandHandler("pd_mode", cmd_pd_mode))
     if not C.USE_PUMP_DETECTOR:
         logger.info("Pump detektori hozir o'chirilgan (/params orqali yoqish mumkin)")
     interval = max(30, C.PUMP_SCAN_INTERVAL_SECONDS)
