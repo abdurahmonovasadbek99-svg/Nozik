@@ -59,11 +59,12 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
     await update.message.reply_text(
-        "🤖 <b>Nozik</b> · v8.0\n"
+        "🤖 <b>Nozik</b> · v8.1\n"
         "Pump/Dump детектор\n\n"
         "🔍 /pd_scan — проверить рынок\n"
         "🎯 /pd_check SYMBOL — разбор монеты\n"
         "📊 /report · /pd_stats — статистика\n"
+        "🎚 /pd_mode — режим: sensitive / balanced / strict\n"
         "⚙️ /params — параметры кнопками\n\n"
         "Сигнал приходит с графиком; подсказки по SL/TP и итог — ответом на него (сигнал закреплён).",
         reply_markup=MAIN_MENU, parse_mode="HTML",
@@ -211,6 +212,7 @@ async def _post_init(app: Application):
         BotCommand("pd_scan", "Скан Pump/Dump"),
         BotCommand("pd_check", "Разбор одной монеты"),
         BotCommand("pd_why", "Почему нет сигнала по монете"),
+        BotCommand("pd_mode", "Режим: sensitive / balanced / strict"),
         BotCommand("pd_backtest", "Бэктест Pump/Dump"),
         BotCommand("report", "Отчёт 24ч / 7 дней"),
         BotCommand("pd_stats", "Статистика Pump/Dump"),

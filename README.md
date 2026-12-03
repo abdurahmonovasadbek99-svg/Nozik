@@ -1,9 +1,11 @@
-# Nozik Bot v8.0 (Pump/Dump)
+# Nozik Bot v8.1 (Pump/Dump)
 
 Bybit USDT-perpetual bozoridagi keskin **pump / dump** harakatlarini aniqlab, Telegram orqali signal
 (Kirish / SL / TP1 / TP2) yuboruvchi bot. v8.0 da AMD strategiyasi (15m/1h/4h/1d skanerlari) to'liq olib tashlangan.
 
 ## Pump/Dump detektori
+
+**v8.1:** yumshoq filtrlar (`PUMP_SOFT=1`) — qat'iy shartlar signalni bloklamaydi, ballni kamaytiradi; 3 daqiqalik tez impuls; V-shakl impuls; ko'proq limit. Batafsil: `CHANGES.md`. Deploydan keyin `/pd_mode sensitive`.
 
 `signals/pump_detector.py` — qisqa vaqtda keskin narx harakati + hajm sakrashini ushlaydi.
 Ikkala yo'nalish: 🚀 PUMP (LONG) va 🩸 DUMP (SHORT).
@@ -26,6 +28,7 @@ Xabardagi SL = impuls yarmi, TP1 = 1R, TP2 = 2R (taxminiy). Natijalar `tf="pump"
 | `/report` | 24 soat / 7 kunlik hisobot |
 | `/xex [SYMBOL]` | Boshqa birjalar (Binance, OKX, Bitget, Gate) holati |
 | `/features` | Qaysi ko'rsatkich haqiqatan ishlayotgani (yopilgan signallar bo'yicha) |
+| `/pd_mode sensitive\|balanced\|strict` | Barcha chegaralarni bir buyruq bilan (v8.1, standart: sensitive) |
 | `/params`, `/set KEY VALUE` | Sozlamalar Telegram ichidan |
 | `/settings` | Joriy sozlamalar |
 | `/pd_backtest [SYMBOL]` | Detektorni tarixiy 1m ma'lumotda sinash (~5 kun). **Aniqlikni shu bilan o'lchang** |

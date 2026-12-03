@@ -1,3 +1,30 @@
+# v8.1: pump/dump o'tkazib yuborilmasin — yumshoq filtrlar, tez impuls, V-shakl, keng limitlar
+
+**Muammo (v8.0 kodini tahlil qilish):** `evaluate()` ichida ketma-ket ~20 ta QAT'IY rad etish bor edi. Ularning har biri
+yetarli bo'lgan: vertikal pump (orqaga qaytishsiz) -> rad, 1h trendga qarshi dump -> rad, 6 soatlik diapazon buzilmagan -> rad,
+BTC bilan "tushuntiriladi" -> rad, oxirgi sham qarshi -> rad, bosim kuchsiz -> rad, OI -2% -> rad, ball < 70 -> rad.
+Ustiga skan 90 s, 5m chegarasi 3%, hajm x3, ATR x3, soatiga 8 ta limit, cooldown 30 daq. Sintetik sinovda (6 xil pump/dump shakli)
+ESKI kod 8 ta holatdan 8 tasini rad etdi, ularning ko'pini aynan "вертикальный всплеск без отката" filtri.
+
+**Tuzatildi**
+- **Yumshoq rejim** (`PUMP_SOFT=1`, standart): qat'iy filtrlar endi signalni BLOKLAMAYDI, ballni kamaytiradi (jarima `reasons` ichida
+  "−5: ..." ko'rinadi): orqaga qaytish yo'q (−3), qarshi soya (−5), davomi yo'q (−4), bosim kuchsiz (−5), OI tushyapti (−6),
+  diapazon buzilmagan (−5), 1h trendga qarshi (−9; chiziq buzilgan bo'lsa −5), trend chizig'i buzilmagan (−3),
+  taker qarshi (−8), BTC flash (−10), BTC residual (−8), ATR kam (−6). Haqiqiy xavfli holatlar hamon RAD: hajm yo'q, harakat chegaradan past,
+  kech (>20% / 30 daq.), spred keng, risk katta, xarajat katta, impuls 50% dan ko'p qaytgan, harakat to'liq BTC bilan tushuntiriladi.
+- **Tez impuls** (`PUMP_MOVE_3M_PCT`=2, `PUMP_FAST_VOL_X`=4): 3 daqiqada ≥2% + hajm ≥x4 — 5m/15m chegaraga yetmasdan ushlaydi. Prefilter ham 3 daq. oynani ko'radi.
+- **V-shakl impuls**: toza impuls topilmasa 15 -> 8 -> 5 daq. oynalar sinaladi (avval "нет чистого импульса" bilan tashlab yuborilardi).
+- Chegaralar: 5m 3->2.5%, 15m 5->4%, hajm x3->x2.5, ATR 3->2.5, max risk 5->7%, max ext 15->20%, min ball 70->55, min oborot 2M->1M (pumplar ko'pincha kichik coinlarda).
+- Tezlik/limit: skan 90->45 s, nomzod 15->25, parallel 3->4, skanda 2->4 signal, soatiga 8->20, cooldown 30->15 daq., SL cooldown 2->1 soat, pauza 3 SL/1 soat -> 4 SL/30 daq.
+- **/pd_mode sensitive|balanced|strict** — barcha chegaralarni bir buyruq bilan o'rnatadi (`strict` = eski v8.0). Eslatma: `/set` bilan
+  avval o'zgartirilgan qiymatlar bazada saqlanadi va YANGI standartdan ustun turadi — deploydan keyin bir marta `/pd_mode sensitive` yuboring.
+- `/params` da yangi: Мягкий режим, Быстрый импульс 3м %, Быстрый импульс: объём ×.
+- `webapp/server.py`: Render'da eski versiya `signals.amd_volume` ni import qilib "server xatosi" bergan (v8.0 da u o'chirilgan edi).
+
+**Sinov:** sintetik shamlar (jonli Bybit/Telegramda sinalmagan). 6 xil pump/dump shakli + 1h trendga qarshi dump: eski 0/8, yangi 8/8 signal;
+shovqin bozorida 300 ta tasodifiy sinovda soxta signal 0 ta; kech/kam hajmli/tinch/60% qaytgan holatlar to'g'ri rad etiladi.
+Haqiqiy aniqlikni `/pd_backtest` va 1-2 hafta `/pd_stats` bilan o'lchang: signallar ko'payadi, shuning uchun ball (A+/A/B/C) ga qarang.
+
 # v8.0: AMD to'liq olib tashlandi — faqat Pump/Dump
 
 **Olib tashlandi**

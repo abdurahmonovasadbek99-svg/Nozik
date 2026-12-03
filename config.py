@@ -53,23 +53,26 @@ USE_BTC_FILTER = os.environ.get("USE_BTC_FILTER", "1") == "1"
 
 # --- Pump/Dump detektori (signals/pump_detector.py) ---
 USE_PUMP_DETECTOR = os.environ.get("USE_PUMP_DETECTOR", "1") == "1"
-PUMP_SCAN_INTERVAL_SECONDS = _i("PUMP_SCAN_INTERVAL_SECONDS", "90")
-PUMP_MIN_TURNOVER_USDT = _f("PUMP_MIN_TURNOVER_USDT", "2000000")      # v7.2: 1M -> 2M
+PUMP_SCAN_INTERVAL_SECONDS = _i("PUMP_SCAN_INTERVAL_SECONDS", "45")     # v8.1: 90 -> 45 (tezroq ushlash)
+PUMP_MIN_TURNOVER_USDT = _f("PUMP_MIN_TURNOVER_USDT", "1000000")      # v8.1: 2M -> 1M (eng ko'p pump kichik coinlarda)
 PUMP_MAX_TURNOVER_USDT = _f("PUMP_MAX_TURNOVER_USDT", "100000000000") # v7.2: cheksiz
 # v7.2: yirik coinlar sekinroq harakatlanadi — 5m/15m pump chegarasi oborotga qarab kamaytiriladi
 # (>=100M: x0.8, >=300M: x0.6, >=1B: x0.45, >=3B: x0.35). 0 = hamma coinga bir xil chegara.
 PUMP_SIZE_SCALE = os.environ.get("PUMP_SIZE_SCALE", "1") == "1"
-PUMP_MOVE_5M_PCT = _f("PUMP_MOVE_5M_PCT", "3")        # 5 daqiqada shuncha % harakat
-PUMP_MOVE_15M_PCT = _f("PUMP_MOVE_15M_PCT", "5")      # yoki 15 daqiqada shuncha %
-PUMP_VOL_X = _f("PUMP_VOL_X", "3")                    # hajm oddiydan necha marta oshgan bo'lishi kerak
-PUMP_MAX_EXT_PCT = _f("PUMP_MAX_EXT_PCT", "15")       # 30 daqiqada shundan ko'p ketgan bo'lsa - kech
-PUMP_MAX_RISK_PCT = _f("PUMP_MAX_RISK_PCT", "5")      # taxminiy SL masofasi shundan katta bo'lsa - o'tkazib yuboriladi
-PUMP_MIN_SCORE = _i("PUMP_MIN_SCORE", "70")
-PUMP_COOLDOWN_SECONDS = _i("PUMP_COOLDOWN_SECONDS", "1800")   # bir coin, bir yo'nalish
+PUMP_MOVE_5M_PCT = _f("PUMP_MOVE_5M_PCT", "2.5")        # 5 daqiqada shuncha % harakat
+PUMP_MOVE_3M_PCT = _f("PUMP_MOVE_3M_PCT", "2")           # v8.1: TEZ impuls — 3 daqiqada shuncha % (0 = o'chiq)
+PUMP_FAST_VOL_X = _f("PUMP_FAST_VOL_X", "4")             # v8.1: tez impuls uchun hajm talabi (oddiydan necha marta)
+PUMP_SOFT = os.environ.get("PUMP_SOFT", "1") == "1"      # v8.1: 1 = qat'iy filtrlar rad etmaydi, ballni kamaytiradi (ko'proq signal). 0 = eski qat'iy rejim
+PUMP_MOVE_15M_PCT = _f("PUMP_MOVE_15M_PCT", "4")      # yoki 15 daqiqada shuncha %
+PUMP_VOL_X = _f("PUMP_VOL_X", "2.5")                    # hajm oddiydan necha marta oshgan bo'lishi kerak
+PUMP_MAX_EXT_PCT = _f("PUMP_MAX_EXT_PCT", "20")       # 30 daqiqada shundan ko'p ketgan bo'lsa - kech
+PUMP_MAX_RISK_PCT = _f("PUMP_MAX_RISK_PCT", "7")      # taxminiy SL masofasi shundan katta bo'lsa - o'tkazib yuboriladi
+PUMP_MIN_SCORE = _i("PUMP_MIN_SCORE", "55")      # v8.1: 70 -> 55 (yumshoq rejim jarimalari bilan birga)
+PUMP_COOLDOWN_SECONDS = _i("PUMP_COOLDOWN_SECONDS", "900")   # bir coin, bir yo'nalish
 PUMP_MIN_WINDOW_TURNOVER_USDT = _f("PUMP_MIN_WINDOW_TURNOVER_USDT", "30000")  # oxirgi 5 daq. oborot (noto'g'ri tezlik filtri)
-PUMP_MAX_ALERTS_PER_SCAN = _i("PUMP_MAX_ALERTS_PER_SCAN", "2")
-PUMP_MAX_ALERTS_PER_HOUR = _i("PUMP_MAX_ALERTS_PER_HOUR", "8")   # bozor qulaganda spamdan himoya
-PUMP_MAX_CANDIDATES = _i("PUMP_MAX_CANDIDATES", "15")          # bir skanda 1m shamlari tekshiriladigan max coin
+PUMP_MAX_ALERTS_PER_SCAN = _i("PUMP_MAX_ALERTS_PER_SCAN", "4")
+PUMP_MAX_ALERTS_PER_HOUR = _i("PUMP_MAX_ALERTS_PER_HOUR", "20")   # bozor qulaganda spamdan himoya
+PUMP_MAX_CANDIDATES = _i("PUMP_MAX_CANDIDATES", "25")          # bir skanda 1m shamlari tekshiriladigan max coin
 PUMP_EXPIRE_CANDLES = _i("PUMP_EXPIRE_CANDLES", "24")          # 5m shamlar: 24 = 2 soat
 PUMP_STRICT = os.environ.get("PUMP_STRICT", "1") == "1"       # qat'iy rejim: faqat aniq harakat (tavsiya)
 PUMP_BREAKOUT_HOURS = _i("PUMP_BREAKOUT_HOURS", "6")          # shuncha soatlik diapazon chegarasi buzilishi kerak
@@ -79,7 +82,7 @@ PUMP_MIN_PULLBACK = _f("PUMP_MIN_PULLBACK", "0.25")   # impulsda kamida shuncha 
 PUMP_SL_ATR = _f("PUMP_SL_ATR", "1.0")                # SL ni 1m ATR ning shuncha ulushiga kengaytirish (stop-hunt shovqini)
 PUMP_MAX_COST_R = _f("PUMP_MAX_COST_R", "0.12")       # komissiya+slippage shu R dan oshsa signal yo'q (risk juda kichik)
 PUMP_BTC_PENALTY = _i("PUMP_BTC_PENALTY", "15")       # BTC rejimiga qarshi signal ballidan ayriladigan
-PUMP_SL_COOLDOWN_SECONDS = _i("PUMP_SL_COOLDOWN_SECONDS", "7200")  # SL urgan coin+yo'nalishga qayta kirmaslik
+PUMP_SL_COOLDOWN_SECONDS = _i("PUMP_SL_COOLDOWN_SECONDS", "3600")  # SL urgan coin+yo'nalishga qayta kirmaslik
 # --- TP3: faqat KUCHLI impulsda (3 ta TP: 40/30/30, TP1 da SL->BE, TP2 da SL->TP1) ---
 PUMP_TP3_ENABLED = os.environ.get("PUMP_TP3_ENABLED", "1") == "1"
 PUMP_TP3_RR = _f("PUMP_TP3_RR", "3")                  # TP3 = kirishdan shuncha R
@@ -92,10 +95,10 @@ PUMP_BACKTEST_BARS = _i("PUMP_BACKTEST_BARS", "2880")         # 1m shamlar: 2880
 PUMP_USE_BTC_BETA = os.environ.get("PUMP_USE_BTC_BETA", "1") == "1"      # har coin uchun BTC korrelyatsiya/beta
 PUMP_CORR_HIGH = _f("PUMP_CORR_HIGH", "0.6")          # shundan yuqori: BTC filtri to'liq
 PUMP_CORR_LOW = _f("PUMP_CORR_LOW", "0.3")            # shundan past: coin BTC'ga bog'liq emas — BTC filtri o'chadi
-PUMP_RESID_MIN_RATIO = _f("PUMP_RESID_MIN_RATIO", "0.6")   # BTC ta'siri ayirilgach harakat chegaraning shuncha ulushidan kam bo'lsa — rad (0 = o'chiq)
+PUMP_RESID_MIN_RATIO = _f("PUMP_RESID_MIN_RATIO", "0.5")   # BTC ta'siri ayirilgach harakat chegaraning shuncha ulushidan kam bo'lsa — rad (0 = o'chiq)
 PUMP_BTC_FLASH_PCT = _f("PUMP_BTC_FLASH_PCT", "0.7")  # BTC 5m da shuncha % qarshi yursa va corr yuqori bo'lsa — blok (0 = o'chiq)
-PUMP_MAX_SPREAD_PCT = _f("PUMP_MAX_SPREAD_PCT", "0.30")    # bid/ask spread shundan keng bo'lsa — rad (0 = o'chiq)
-PUMP_MIN_ATR_MULT = _f("PUMP_MIN_ATR_MULT", "3")      # harakat bazaviy 1m ATR dan kamida shuncha marta katta (0 = o'chiq)
+PUMP_MAX_SPREAD_PCT = _f("PUMP_MAX_SPREAD_PCT", "0.50")    # bid/ask spread shundan keng bo'lsa — rad (0 = o'chiq)
+PUMP_MIN_ATR_MULT = _f("PUMP_MIN_ATR_MULT", "2.5")      # harakat bazaviy 1m ATR dan kamida shuncha marta katta (0 = o'chiq)
 PUMP_MIN_PRESSURE = _f("PUMP_MIN_PRESSURE", "0.10")   # sotib olish/sotish bosimi (-1..+1), strict rejimda minimal (taker/CVD o'rniga sham bo'yicha baho)
 PUMP_MAX_WICK_FRAC = _f("PUMP_MAX_WICK_FRAC", "0.60") # oxirgi 2 shamda qarshi soya shamning shuncha ulushidan katta bo'lsa — rad (0 = o'chiq)
 PUMP_FUNDING_EXTREME = _f("PUMP_FUNDING_EXTREME", "0.10")  # funding (%) shundan oshsa (harakat tomonida) — ball ayiriladi
@@ -157,8 +160,8 @@ REPLY_TO_SIGNAL = os.environ.get("REPLY_TO_SIGNAL", "1") == "1"        # TP/SL/o
 PIN_ACTIVE_SIGNALS = os.environ.get("PIN_ACTIVE_SIGNALS", "1") == "1"  # ochiq signalni "zakrepit" qilish, yopilganda olib tashlash
 PUMP_STALE_CANDLES = _i("PUMP_STALE_CANDLES", "0")                    # 5m shamlar; 0 = o'chiq. Masalan 12 = 1 soat
 PUMP_STALE_MIN_MFE_R = _f("PUMP_STALE_MIN_MFE_R", "0.5")              # shu muddatda narx kamida shuncha R ga bormagan bo'lsa - erta chiqish
-PUMP_PAUSE_AFTER_SL = _i("PUMP_PAUSE_AFTER_SL", "3")                  # ketma-ket shuncha SL bo'lsa pump signallari pauza (0 = o'chiq)
-PUMP_PAUSE_SECONDS = _i("PUMP_PAUSE_SECONDS", "3600")
+PUMP_PAUSE_AFTER_SL = _i("PUMP_PAUSE_AFTER_SL", "4")                  # ketma-ket shuncha SL bo'lsa pump signallari pauza (0 = o'chiq)
+PUMP_PAUSE_SECONDS = _i("PUMP_PAUSE_SECONDS", "1800")
 STATS_TZ_OFFSET = _i("STATS_TZ_OFFSET", "5")                          # soat bo'yicha tahlil uchun (5 = Toshkent)
 
 
@@ -198,4 +201,4 @@ XEX_PENALTY = _i("XEX_PENALTY", "8")                      # pump: faqat Bybit'da
 XEX_REJECT_ONLY_BYBIT = os.environ.get("XEX_REJECT_ONLY_BYBIT", "0") == "1"  # 1: faqat-Bybit harakat umuman rad etiladi
 
 # --- v7.0: tezlik (parallel so'rovlar) ---
-PUMP_WORKERS = _i("PUMP_WORKERS", "3")        # pump nomzodlarini parallel tekshirish
+PUMP_WORKERS = _i("PUMP_WORKERS", "4")        # pump nomzodlarini parallel tekshirish
