@@ -103,7 +103,7 @@ PUMP_CORR_LOW = _f("PUMP_CORR_LOW", "0.3")            # shundan past: coin BTC'g
 PUMP_RESID_MIN_RATIO = _f("PUMP_RESID_MIN_RATIO", "0.5")   # BTC ta'siri ayirilgach harakat chegaraning shuncha ulushidan kam bo'lsa — rad (0 = o'chiq)
 PUMP_BTC_FLASH_PCT = _f("PUMP_BTC_FLASH_PCT", "0.7")  # BTC 5m da shuncha % qarshi yursa va corr yuqori bo'lsa — blok (0 = o'chiq)
 PUMP_MAX_SPREAD_PCT = _f("PUMP_MAX_SPREAD_PCT", "0.50")    # bid/ask spread shundan keng bo'lsa — rad (0 = o'chiq)
-PUMP_MIN_ATR_MULT = _f("PUMP_MIN_ATR_MULT", "2.5")      # harakat bazaviy 1m ATR dan kamida shuncha marta katta (0 = o'chiq)
+PUMP_MIN_ATR_MULT = _f("PUMP_MIN_ATR_MULT", "1.2")      # harakat bazaviy 1m ATR dan kamida shuncha marta katta (0 = o'chiq)
 PUMP_MIN_PRESSURE = _f("PUMP_MIN_PRESSURE", "0.10")   # sotib olish/sotish bosimi (-1..+1), strict rejimda minimal (taker/CVD o'rniga sham bo'yicha baho)
 PUMP_MAX_WICK_FRAC = _f("PUMP_MAX_WICK_FRAC", "0.60") # oxirgi 2 shamda qarshi soya shamning shuncha ulushidan katta bo'lsa — rad (0 = o'chiq)
 PUMP_FUNDING_EXTREME = _f("PUMP_FUNDING_EXTREME", "0.10")  # funding (%) shundan oshsa (harakat tomonida) — ball ayiriladi

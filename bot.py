@@ -7,7 +7,6 @@ import datetime
 import logging
 import os
 import threading
-from http.server import HTTPServer, BaseHTTPRequestHandler
 
 from telegram import Update, ReplyKeyboardMarkup, BotCommand
 from telegram.ext import Application, CommandHandler, MessageHandler, ContextTypes, filters
@@ -18,7 +17,6 @@ from config import (
     ADMIN_CHAT_IDS,
     DAILY_REPORT_HOUR_UTC,
     WEEKLY_REPORT_WEEKDAY,
-    SELF_PING_INTERVAL_SECONDS,
     PORT,
 )
 from engine import db, tg, runtime_settings
@@ -59,7 +57,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
     await update.message.reply_text(
-        "🤖 <b>Nozik</b> · v8.1\n"
+        "🤖 <b>Nozik</b> · v8.4\n"
         "Pump/Dump детектор\n\n"
         "🔍 /pd_scan — проверить рынок\n"
         "🎯 /pd_check SYMBOL — разбор монеты\n"
@@ -171,20 +169,6 @@ async def scheduled_weekly_report(context: ContextTypes.DEFAULT_TYPE):
     await tg.broadcast(context.bot, ADMIN_CHAT_IDS, text)
 
 
-class HealthHandler(BaseHTTPRequestHandler):
-    def do_GET(self):
-        self.send_response(200)
-        self.end_headers()
-        self.wfile.write(b"OK")
-
-    def do_HEAD(self):  # UptimeRobot HEAD so'rovi yuborishi mumkin
-        self.send_response(200)
-        self.end_headers()
-
-    def log_message(self, format, *args):
-        pass
-
-
 def run_health_server():
     """Health-check + Telegram Mini App (jonli grafik) — BIR portda (webapp/server.py)."""
     from webapp.server import run_server
@@ -265,7 +249,7 @@ def main():
         days=(WEEKLY_REPORT_WEEKDAY,),
     )
 
-    logger.info("Nozik Bot v8 (Pump/Dump) ishga tushdi.")
+    logger.info("Nozik Bot v8.4 (Pump/Dump) ishga tushdi.")
     app.run_polling(drop_pending_updates=True)
 
 

@@ -1,3 +1,15 @@
+# v8.4
+
+**Tuzatildi**
+- `move_atr`: 1m ATR endi harakat davomiyligining sqrt'iga ko'paytiriladi (3m->sqrt3, 5m->sqrt5, 15m->sqrt15).
+  Avval 5m harakat umuman normallashtirilmagan, 15m faqat sqrt3 bilan — filtr deyarli hammani o'tkazardi.
+  Shkala ~2.2x kichraydi, shuning uchun `PUMP_MIN_ATR_MULT` standarti 2.5 -> 1.2 (presetlarda 2.5/3.0 -> 1.2/1.4).
+  DIQQAT: Telegram'dan (/set) saqlangan eski `PUMP_MIN_ATR_MULT` qiymati bazada qolgan bo'lsa, `/reset_param PUMP_MIN_ATR_MULT` qiling.
+- Thread-safety: `_HIST`/`_TK` uchun `_DATA_LOCK` (RLock); `_at` deque nusxasi ustida ishlaydi.
+- `/pd_check`: `turn` (24h oborot) endi `_full_eval` ga ham uzatiladi — natija jonli skan bilan bir xil.
+- bot.py: ishlatilmagan import va o'lik `HealthHandler` olib tashlandi; versiya matnlari yangilandi.
+- /params: `PUMP_MIN_ATR_MULT` qadami 0.5 -> 0.1.
+
 # v8.3 (2026-12-03)
 - 1h trend filtri kuchaytirildi. Sabab: statistika 33 savdo, winrate 42.4%, PF 0.72, trendga qarshi (masalan 1000RATS SHORT, trend ↑) signallar A+ bo'lib o'tib ketardi.
 - Yumshoq rejimda trendga qarshi jarima 9 -> `PUMP_TREND_AGAINST_PENALTY` (25); chiziq buzilgan bo'lsa 5 -> `PUMP_TREND_BROKEN_PENALTY` (12).
