@@ -50,6 +50,7 @@ MAX_RETRACE = 0.40           # impulsning 40% idan ko'p qaytgan bo'lsa — endi 
 # sym -> deque[(ts, price, oi_value)]   (oi_value 0 = ma'lumot yo'q)
 _HIST: Dict[str, Deque[Tuple[float, float, float]]] = {}
 _MEM_SENT: Dict[Tuple[str, str], float] = {}     # DB ishlamasa zaxira cooldown
+_DATA_LOCK = threading.RLock()                    # v8.4: _HIST/_TK ni scan oqimi va worker/to_thread oqimlari birgalikda ishlatadi
 _TK: Dict[str, dict] = {}                         # sym -> {spread %, funding %} (tickers'dan, qo'shimcha so'rovsiz)
 STATE = {"scans": 0, "first_ts": 0.0, "last_ts": 0.0, "universe": 0,
          "candidates": 0, "alerts": 0, "last_error": ""}
@@ -127,7 +128,7 @@ def fetch_tickers() -> Optional[List[dict]]:
     return d["result"]["list"]
 
 
-def _update_history(items: List[dict], now: float) -> List[Tuple[str, float, float]]:
+def _update_history_unlocked(items: List[dict], now: float) -> List[Tuple[str, float, float]]:
     """Snapshotlarni yangilaydi. Qaytaradi: universe [(symbol, price, turnover24h)]."""
     uni: List[Tuple[str, float, float]] = []
     seen = set()
@@ -158,10 +159,17 @@ def _update_history(items: List[dict], now: float) -> List[Tuple[str, float, flo
     return uni
 
 
+def _update_history(items: List[dict], now: float) -> List[Tuple[str, float, float]]:
+    with _DATA_LOCK:
+        return _update_history_unlocked(items, now)
+
+
 def _at(sym: str, secs_ago: float, now: float, tol: float):
     """secs_ago soniya oldingi snapshot (tol ichida eng yaqini) yoki None."""
     best, bd = None, tol + 1
-    for snap in _HIST.get(sym, ()):
+    with _DATA_LOCK:
+        snaps = list(_HIST.get(sym, ()))
+    for snap in snaps:
         d = abs(snap[0] - (now - secs_ago))
         if d < bd:
             best, bd = snap, d
@@ -190,13 +198,15 @@ def _prefilter(now: float, uni: List[Tuple[str, float, float]]) -> List[Tuple[fl
 
 def _oi_change(sym: str, now: float) -> Optional[float]:
     """OI o'zgarishi (%) ~15 daqiqa (yo'q bo'lsa ~5 daqiqa) uchun. Ma'lumot yo'q bo'lsa None."""
-    cur = _HIST.get(sym)
-    if not cur or cur[-1][2] <= 0:
+    with _DATA_LOCK:
+        cur = _HIST.get(sym)
+        last = cur[-1] if cur else None
+    if not last or last[2] <= 0:
         return None
     old = _at(sym, 900, now, 150) or _at(sym, 300, now, 100)
     if not old or old[2] <= 0:
         return None
-    return (cur[-1][2] / old[2] - 1) * 100
+    return (last[2] / old[2] - 1) * 100
 
 
 def _base_volume(base: list) -> float:
@@ -445,9 +455,10 @@ def evaluate(symbol: str, c: list, oi_chg: Optional[float] = None, regime: str =
                            0.30 if C.PUMP_ATR_WINDOW >= 60 else 0.15)
     move_atr = 0.0
     if atr_base > 0:
-        move_atr = max(abs(price - last5[0][1]) / atr_base,
-                       abs(price - last15[0][1]) / (atr_base * math.sqrt(3)),
-                       abs(price - c[-3][1]) / (atr_base * math.sqrt(0.6 * 3)))
+        # v8.4: 1m ATR ni harakat davomiyligining sqrt'iga ko'paytiramiz (5m->sqrt5, 15m->sqrt15, 3m->sqrt3)
+        move_atr = max(abs(price - last5[0][1]) / (atr_base * math.sqrt(5)),
+                       abs(price - last15[0][1]) / (atr_base * math.sqrt(15)),
+                       abs(price - c[-3][1]) / (atr_base * math.sqrt(3)))
         m["move_atr"] = move_atr
         if C.PUMP_MIN_ATR_MULT > 0 and move_atr < C.PUMP_MIN_ATR_MULT:
             msg = f"движение всего {move_atr:.1f}×ATR < {C.PUMP_MIN_ATR_MULT:g}×ATR — шум"
@@ -977,13 +988,15 @@ def pre_scan(now: float, uni: List[Tuple[str, float, float]], exclude: set) -> L
     for sym, price, turn in uni:
         if sym in exclude or now - _PRE_SENT.get(sym, 0.0) < C.PUMP_PRE_COOLDOWN_SEC:
             continue
-        h = _HIST.get(sym)
-        if not h or h[-1][2] < C.PUMP_PRE_MIN_OI_USD:
+        with _DATA_LOCK:
+            h = _HIST.get(sym)
+            hl = h[-1] if h else None
+        if not hl or hl[2] < C.PUMP_PRE_MIN_OI_USD:
             continue
         old = _at(sym, 900, now, 150)
         if not old or old[1] <= 0 or old[2] <= 0:
             continue
-        oi_ch = (h[-1][2] / old[2] - 1) * 100
+        oi_ch = (hl[2] / old[2] - 1) * 100
         px_ch = (price / old[1] - 1) * 100
         if oi_ch >= C.PUMP_PRE_OI_PCT and abs(px_ch) <= C.PUMP_PRE_PRICE_PCT:
             found.append((oi_ch, sym, px_ch, turn))
@@ -1122,9 +1135,12 @@ def check(symbol: str) -> Optional[dict]:
         except Exception:
             pass
     oi = _oi_change(symbol, now)
-    res = evaluate(symbol, c, oi, regime, tk=_TK.get(symbol))
+    with _DATA_LOCK:
+        tk = dict(_TK.get(symbol) or {}) or None
+    turn = (tk or {}).get("turn", 0.0)
+    res = evaluate(symbol, c, oi, regime, turn, tk=tk)
     if res["alert"]:
-        res = _full_eval(symbol, c, oi, regime, 0.0, res, {})
+        res = _full_eval(symbol, c, oi, regime, turn, res, {})
     return res
 
 
@@ -1754,7 +1770,7 @@ PRESETS: Dict[str, Dict[str, object]] = {
     "sensitive": {
         "PUMP_SOFT": True, "PUMP_STRICT": True, "PUMP_MOVE_3M_PCT": 2.0, "PUMP_FAST_VOL_X": 4.0,
         "PUMP_MOVE_5M_PCT": 2.5, "PUMP_MOVE_15M_PCT": 4.0, "PUMP_VOL_X": 2.5, "PUMP_MIN_SCORE": 55,
-        "PUMP_MIN_ATR_MULT": 2.5, "PUMP_MAX_EXT_PCT": 20.0, "PUMP_MAX_RISK_PCT": 7.0,
+        "PUMP_MIN_ATR_MULT": 1.2, "PUMP_MAX_EXT_PCT": 20.0, "PUMP_MAX_RISK_PCT": 7.0,
         "PUMP_COOLDOWN_SECONDS": 900, "PUMP_SL_COOLDOWN_SECONDS": 3600, "PUMP_MAX_ALERTS_PER_SCAN": 4,
         "PUMP_MAX_ALERTS_PER_HOUR": 20, "PUMP_MAX_CANDIDATES": 25, "PUMP_SCAN_INTERVAL_SECONDS": 45,
         "PUMP_MIN_TURNOVER_USDT": 1000000.0, "PUMP_MAX_SPREAD_PCT": 0.5, "PUMP_RESID_MIN_RATIO": 0.5,
@@ -1764,7 +1780,7 @@ PRESETS: Dict[str, Dict[str, object]] = {
     "balanced": {
         "PUMP_SOFT": True, "PUMP_STRICT": True, "PUMP_MOVE_3M_PCT": 2.5, "PUMP_FAST_VOL_X": 5.0,
         "PUMP_MOVE_5M_PCT": 3.0, "PUMP_MOVE_15M_PCT": 5.0, "PUMP_VOL_X": 3.0, "PUMP_MIN_SCORE": 62,
-        "PUMP_MIN_ATR_MULT": 3.0, "PUMP_MAX_EXT_PCT": 15.0, "PUMP_MAX_RISK_PCT": 5.0,
+        "PUMP_MIN_ATR_MULT": 1.4, "PUMP_MAX_EXT_PCT": 15.0, "PUMP_MAX_RISK_PCT": 5.0,
         "PUMP_COOLDOWN_SECONDS": 1200, "PUMP_SL_COOLDOWN_SECONDS": 5400, "PUMP_MAX_ALERTS_PER_SCAN": 3,
         "PUMP_MAX_ALERTS_PER_HOUR": 12, "PUMP_MAX_CANDIDATES": 20, "PUMP_SCAN_INTERVAL_SECONDS": 60,
         "PUMP_MIN_TURNOVER_USDT": 2000000.0, "PUMP_MAX_SPREAD_PCT": 0.3, "PUMP_RESID_MIN_RATIO": 0.6,
@@ -1774,7 +1790,7 @@ PRESETS: Dict[str, Dict[str, object]] = {
     "strict": {
         "PUMP_SOFT": False, "PUMP_STRICT": True, "PUMP_MOVE_3M_PCT": 0.0, "PUMP_FAST_VOL_X": 4.0,
         "PUMP_MOVE_5M_PCT": 3.0, "PUMP_MOVE_15M_PCT": 5.0, "PUMP_VOL_X": 3.0, "PUMP_MIN_SCORE": 70,
-        "PUMP_MIN_ATR_MULT": 3.0, "PUMP_MAX_EXT_PCT": 15.0, "PUMP_MAX_RISK_PCT": 5.0,
+        "PUMP_MIN_ATR_MULT": 1.4, "PUMP_MAX_EXT_PCT": 15.0, "PUMP_MAX_RISK_PCT": 5.0,
         "PUMP_COOLDOWN_SECONDS": 1800, "PUMP_SL_COOLDOWN_SECONDS": 7200, "PUMP_MAX_ALERTS_PER_SCAN": 2,
         "PUMP_MAX_ALERTS_PER_HOUR": 8, "PUMP_MAX_CANDIDATES": 15, "PUMP_SCAN_INTERVAL_SECONDS": 90,
         "PUMP_MIN_TURNOVER_USDT": 2000000.0, "PUMP_MAX_SPREAD_PCT": 0.3, "PUMP_RESID_MIN_RATIO": 0.6,
