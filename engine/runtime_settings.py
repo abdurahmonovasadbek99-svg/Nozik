@@ -121,7 +121,7 @@ REGISTRY: List[P] = [
     P("PUMP_RESID_MIN_RATIO", "float", G_PDF, "Мин. доля residual", "Доля порога после вычета BTC (0 = выкл).", 0, 1.5, 0.05),
     P("PUMP_BTC_FLASH_PCT", "float", G_PDF, "BTC flash %", "BTC против за 5м на столько % — блок (0 = выкл).", 0, 5, 0.1),
     P("PUMP_MAX_SPREAD_PCT", "float", G_PDF, "Макс. спред %", "Спред bid/ask шире — отказ (0 = выкл).", 0, 3, 0.05),
-    P("PUMP_MIN_ATR_MULT", "float", G_PDF, "Мин. ×ATR", "Движение ≥ N × 1m ATR (0 = выкл).", 0, 20, 0.5),
+    P("PUMP_MIN_ATR_MULT", "float", G_PDF, "Мин. ×ATR", "Движение ≥ N × 1m ATR (0 = выкл).", 0, 20, 0.1),
     P("PUMP_MIN_PRESSURE", "float", G_PDF, "Мин. давление", "Давление покупок/продаж −1..+1 (строгий режим).", -1, 1, 0.05),
     P("PUMP_MAX_WICK_FRAC", "float", G_PDF, "Макс. тень", "Встречная тень свечи больше доли — отказ (0 = выкл).", 0, 1, 0.05),
     P("PUMP_FUNDING_EXTREME", "float", G_PDF, "Экстрем. funding %", "Выше — минус к скору (0.10 = 0.10%).", 0, 1, 0.01),

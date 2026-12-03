@@ -17,9 +17,8 @@ import logging
 import math
 import statistics
 import time
-from typing import Dict, List, Optional
+from typing import Dict, List
 
-import config as C
 from engine import db
 
 logger = logging.getLogger("nozik.features")
