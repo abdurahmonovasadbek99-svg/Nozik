@@ -410,6 +410,9 @@ def evaluate(symbol: str, c: list, oi_chg: Optional[float] = None, regime: str =
     # 5m va 15m qarama-qarshi bo'lib, 15m kattaroq bo'lsa — bu pump/dump emas, ehtimol qaytish/korreksiya
     if not fast and ch5 * ch15 < 0 and r15 > r5:
         return {"alert": None, "reject": f"направления 5м и 15м расходятся ({ch5:+.1f}% / {ch15:+.1f}%)", "m": m}
+    # v8.2: 5m 15m harakatiga QARSHI bo'lsa va 15m harakat katta bo'lsa — bu pump/dump emas, otskok (EVAA: 5m +4.2% / 15m -4.7%)
+    if C.PUMP_COUNTER15_FRAC > 0 and ch5 * ch15 < 0 and r15 >= C.PUMP_COUNTER15_FRAC and abs(ch5) < abs(ch15) * 1.2:
+        return {"alert": None, "reject": f"отскок против 15м ({ch5:+.1f}% / 5м против {ch15:+.1f}% / 15м)", "m": m}
     up = (ch3 > 0) if fast else ((ch5 if r5 >= r15 else ch15) > 0)
     side, kind = ("LONG", "PUMP") if up else ("SHORT", "DUMP")
     m["fast"] = fast
@@ -547,7 +550,7 @@ def evaluate(symbol: str, c: list, oi_chg: Optional[float] = None, regime: str =
     m["pullback"] = pb
     if C.PUMP_STRICT and C.PUMP_MIN_PULLBACK > 0 and pb < C.PUMP_MIN_PULLBACK:
         r_ = _gate(f"вертикальный всплеск без отката ({pb * 100:.0f}% < "
-                   f"{C.PUMP_MIN_PULLBACK * 100:.0f}%) — вход на пике", 3)
+                   f"{C.PUMP_MIN_PULLBACK * 100:.0f}%) — вход на пике", C.PUMP_VERT_PENALTY)
         if r_:
             return r_
 
@@ -784,6 +787,22 @@ def _recent(symbol: str, side: str, sec: int) -> bool:
     except Exception as e:
         logger.warning(f"pump cooldown tekshiruvi xatosi: {e}")
         return _MEM_SENT.get((symbol, side), 0) >= time.time() - sec
+
+
+def _recent_opposite(symbol: str, side: str, sec: int) -> bool:
+    """v8.2: shu coinga QARSHI yo'nalishda yaqinda signal yuborilganmi? (LONG<->SHORT flip himoyasi)"""
+    if sec <= 0:
+        return False
+    other = "SHORT" if side == "LONG" else "LONG"
+    try:
+        with db.tx() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM signals WHERE symbol=? AND tf=? AND side=? AND sent_ts>=? LIMIT 1",
+                (symbol, TF, other, int(time.time()) - sec)).fetchone()
+        return row is not None
+    except Exception as e:
+        logger.warning(f"pump opposite lock xatosi: {e}")
+        return _MEM_SENT.get((symbol, other), 0) >= time.time() - sec
 
 
 def _recent_sl(symbol: str, side: str, sec: int) -> bool:
@@ -1072,6 +1091,9 @@ def scan() -> List[Alert]:
             logger.debug(f"Pump {sym}: {res['reject']}")
             continue
         if _recent(sym, a.side, C.PUMP_COOLDOWN_SECONDS):
+            continue
+        if a.score < C.PUMP_OPP_MIN_SCORE and _recent_opposite(sym, a.side, C.PUMP_OPP_LOCK_SECONDS):
+            logger.info(f"Pump {sym}: qarama-qarshi signal blokda (ball {a.score} < {C.PUMP_OPP_MIN_SCORE})")
             continue
         if _recent_sl(sym, a.side, C.PUMP_SL_COOLDOWN_SECONDS):
             logger.info(f"Pump {sym}: yaqinda SL urgan, qayta kirilmaydi")
