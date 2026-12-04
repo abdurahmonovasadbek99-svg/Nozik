@@ -36,7 +36,7 @@ _MEM_SENT: Dict[Tuple[str, str], float] = {}
 _DATA_LOCK = threading.RLock()
 _TK: Dict[str, dict] = {}
 STATE = {"scans": 0, "first_ts": 0.0, "last_ts": 0.0, "universe": 0,
-         "candidates": 0, "alerts": 0, "last_error": ""}
+         "candidates": 0, "alerts": 0, "last_error": "", "last_dur": 0.0}
 
 
 @dataclass
@@ -79,6 +79,7 @@ class Alert:
     reasons: List[str] = field(default_factory=list)
     candles: list = field(default_factory=list)
     tf: str = TF
+    sent_ts: int = 0
 
 
 def _f(x) -> float:
@@ -336,8 +337,6 @@ def evaluate(symbol: str, c: list, oi_chg: Optional[float] = None, regime: str =
     m["ext"] = ext
     if ext > C.PUMP_MAX_EXT_PCT: return {"alert": None, "reject": f"уже ушла на {ext:.0f}% за 30 мин", "m": m}
 
-    # v9.1: BTC tekshiruvi olib tashlandi (sobiq corr/beta qismi o'chirildi)
-
     iw, i_lo, i_hi = None, 0, 0
     for n_w in (15, 8, 5):
         w = c[-n_w:]
@@ -555,4 +554,782 @@ def evaluate(symbol: str, c: list, oi_chg: Optional[float] = None, regime: str =
 
     tp3 = rr3 = None
     strong = (C.PUMP_TP3_ENABLED and score_i >= C.PUMP_TP3_MIN_SCORE and vol_x >= C.PUMP_TP3_VOL_X
-              and breakout is True and mr >= 1.2 and (oi_chg is None or oi_chg
+              and breakout is True and mr >= 1.2 and (oi_chg is None or oi_chg >= 0.0) and not (tc and tc["against"]))
+    if strong:
+        rr3 = float(C.PUMP_TP3_RR)
+        tp3 = price + sgn * rr3 * risk
+        reasons.append(f"Сильный импульс → TP3 ({rr3:g}R)")
+
+    tfms = sim.tf_ms(EVAL_INTERVAL)
+    ts = int((now_ms or time.time() * 1000) // tfms * tfms)
+    alert = Alert(
+        symbol=symbol, kind=kind, side=side, score=score_i, entry=price, sl=sl, tp1=tp1, tp2=tp2,
+        rr1=1.0, rr2=2.0, risk_pct=risk_pct, ts=ts, ch5=ch5, ch15=ch15, vol_x=vol_x,
+        peak_x=peak_x, oi_chg=oi_chg, ext=ext, retr=retr, turn24=turn24,
+        breakout=breakout, reasons=reasons, tp3=tp3, rr3=rr3,
+        trend=(tc["trend"] if tc else None), line_broken=(tc["broken"] if tc else None),
+        spread=spread, funding=funding, pressure=aligned_p, ob_share=ob, move_atr=move_atr,
+        candles=c[-60:], taker=(ctx or {}).get("taker"), crowd=(ctx or {}).get("crowd"),
+        liq_with=(ctx or {}).get("liq_with", 0.0) or 0.0, liq_against=(ctx or {}).get("liq_against", 0.0) or 0.0,
+        xex_line=xex_line)
+    return {"alert": alert, "reject": None, "m": m}
+
+
+def _recent(symbol: str, side: str, sec: int) -> bool:
+    try:
+        with db.tx() as conn:
+            row = conn.execute("SELECT 1 FROM signals WHERE symbol=? AND tf=? AND side=? AND sent_ts>=? LIMIT 1",
+                               (symbol, TF, side, int(time.time()) - sec)).fetchone()
+        return row is not None
+    except Exception:
+        return _MEM_SENT.get((symbol, side), 0) >= time.time() - sec
+
+
+def _recent_opposite(symbol: str, side: str, sec: int) -> bool:
+    if sec <= 0: return False
+    other = "SHORT" if side == "LONG" else "LONG"
+    try:
+        with db.tx() as conn:
+            row = conn.execute("SELECT 1 FROM signals WHERE symbol=? AND tf=? AND side=? AND sent_ts>=? LIMIT 1",
+                               (symbol, TF, other, int(time.time()) - sec)).fetchone()
+        return row is not None
+    except Exception:
+        return _MEM_SENT.get((symbol, other), 0) >= time.time() - sec
+
+
+def _recent_sl(symbol: str, side: str, sec: int) -> bool:
+    if sec <= 0: return False
+    try:
+        with db.tx() as conn:
+            row = conn.execute("SELECT 1 FROM signals WHERE symbol=? AND tf=? AND side=? AND status='sl' AND closed_ts>=? LIMIT 1",
+                               (symbol, TF, side, int(time.time()) - sec)).fetchone()
+        return row is not None
+    except Exception:
+        return False
+
+
+def _fetch_1h_closed(sym: str) -> Optional[list]:
+    c = A.bybit_klines(sym, "60", 120)
+    time.sleep(0.1)
+    return c[:-1] if c else None
+
+
+def _sent_last_hour() -> int:
+    try:
+        with db.tx() as conn:
+            return int(conn.execute("SELECT COUNT(*) FROM signals WHERE tf=? AND sent_ts>=?", (TF, int(time.time()) - 3600)).fetchone()[0])
+    except Exception:
+        return 0
+
+
+def _paused() -> bool:
+    n, sec = C.PUMP_PAUSE_AFTER_SL, C.PUMP_PAUSE_SECONDS
+    if n <= 0 or sec <= 0: return False
+    try:
+        with db.tx() as conn:
+            rows = conn.execute("SELECT status, closed_ts FROM signals WHERE tf=? AND status!='open' AND closed_ts IS NOT NULL ORDER BY closed_ts DESC LIMIT ?", (TF, n)).fetchall()
+        return (len(rows) >= n and all(r[0] == "sl" for r in rows) and time.time() - int(rows[0][1]) < sec)
+    except Exception:
+        return False
+
+
+def mark_sent(a: Alert):
+    _MEM_SENT[(a.symbol, a.side)] = time.time()
+
+
+def _fetch_ob_share(sym: str, up: bool) -> Optional[float]:
+    d = A._get("https://api.bybit.com/v5/market/orderbook", {"category": "linear", "symbol": sym, "limit": 25})
+    time.sleep(0.1)
+    try:
+        if not d or d.get("retCode") != 0: return None
+        r = d["result"]
+        bids = sum(float(x[0]) * float(x[1]) for x in r.get("b", []))
+        asks = sum(float(x[0]) * float(x[1]) for x in r.get("a", []))
+        if bids + asks <= 0: return None
+        share = bids / (bids + asks)
+        return share if up else 1 - share
+    except Exception:
+        return None
+
+
+def _full_eval(sym: str, c: list, oi: Optional[float], regime: str, turn: float, res: dict) -> dict:
+    tk = _TK.get(sym)
+    with ThreadPoolExecutor(max_workers=3) as ex:
+        f5 = ex.submit(A.bybit_klines, sym, "5", 130)
+        f1h = ex.submit(_fetch_1h_closed, sym) if C.PUMP_TREND_FILTER else None
+        c5 = f5.result()
+        c1h = (f1h.result() or []) if f1h else None
+    res = evaluate(sym, c, oi, regime, turn, c5=c5, c1h=c1h, tk=tk)
+    a = res["alert"]
+    if a:
+        up = a.kind == "PUMP"
+        share, ctx = None, None
+        with ThreadPoolExecutor(max_workers=2) as ex:
+            fob = ex.submit(_fetch_ob_share, sym, up) if C.PUMP_USE_ORDERBOOK else None
+            fctx = None
+            if C.PUMP_USE_CTX or C.PUMP_USE_LIQ:
+                from engine import market_ctx
+                fctx = ex.submit(market_ctx.pump_ctx, sym, up)
+            share = fob.result() if fob else None
+            ctx = fctx.result() if fctx else None
+        xc = None
+        if C.XEX_ENABLED:
+            try:
+                from engine import xex
+                xc = xex.confirm_move(sym, up, a.ch5, a.ch15, bybit_px=a.entry)
+            except Exception:
+                pass
+        if share is not None or ctx or xc:
+            res = evaluate(sym, c, oi, regime, turn, c5=c5, c1h=c1h, tk=tk, ob=share, ctx=ctx, xc=xc)
+    return res
+
+
+_PRE_SENT: Dict[str, float] = {}
+_PRE_TIMES: Deque[float] = deque()
+PRE_QUEUE: List[dict] = []
+_PRE_CTX: Dict[str, dict] = {}
+
+def pre_note(symbol: str, side: Optional[str] = None, now: Optional[float] = None) -> str:
+    d = _PRE_CTX.get(symbol)
+    now = now or time.time()
+    if not d or now - d["ts"] > C.PUMP_PRE_NOTE_TTL_SEC: return ""
+    mins = max(1, int((now - d["ts"]) / 60))
+    arrow = {"up": "⬆️", "down": "⬇️", "none": ""}[d["bias"]]
+    mark = ""
+    if side and d["bias"] != "none":
+        agree = (d["bias"] == "up") == (side.upper() == "LONG")
+        mark = " ✅ совпадает" if agree else " ⚠️ против"
+    return f"⏳ Накопление {mins} мин назад: OI {d['oi']:+.1f}% {arrow}{mark}".strip()
+
+
+def pre_scan(now: float, uni: List[Tuple[str, float, float]], exclude: set) -> List[dict]:
+    if not C.PUMP_PRE: return []
+    while _PRE_TIMES and _PRE_TIMES[0] < now - 3600: _PRE_TIMES.popleft()
+    room = C.PUMP_PRE_MAX_PER_HOUR - len(_PRE_TIMES)
+    if room <= 0: return []
+    found = []
+    for sym, price, turn in uni:
+        if sym in exclude or now - _PRE_SENT.get(sym, 0.0) < C.PUMP_PRE_COOLDOWN_SEC: continue
+        with _DATA_LOCK:
+            h = _HIST.get(sym)
+            hl = h[-1] if h else None
+        if not hl or hl[2] < C.PUMP_PRE_MIN_OI_USD: continue
+        old = _at(sym, 900, now, 150)
+        if not old or old[1] <= 0 or old[2] <= 0: continue
+        oi_ch = (hl[2] / old[2] - 1) * 100
+        px_ch = (price / old[1] - 1) * 100
+        if oi_ch >= C.PUMP_PRE_OI_PCT and abs(px_ch) <= C.PUMP_PRE_PRICE_PCT: found.append((oi_ch, sym, px_ch, turn))
+    found.sort(reverse=True)
+    out: List[dict] = []
+    from engine import market_ctx
+    for oi_ch, sym, px_ch, turn in found[:min(2, room)]:
+        taker = market_ctx.taker_share(sym)
+        ls = market_ctx.long_share(sym)
+        tk = _TK.get(sym) or {}
+        fund = tk.get("funding")
+        vote = 0
+        if taker is not None: vote += 1 if taker >= 0.58 else (-1 if taker <= 0.42 else 0)
+        if ls is not None: vote += 1 if ls <= 0.42 else (-1 if ls >= 0.62 else 0)
+        if fund is not None: vote += 1 if fund <= -0.05 else (-1 if fund >= 0.05 else 0)
+        bias = "up" if vote >= 1 else ("down" if vote <= -1 else "none")
+        _PRE_SENT[sym] = now
+        _PRE_TIMES.append(now)
+        d = {"symbol": sym, "oi": oi_ch, "px": px_ch, "taker": taker, "ls": ls,
+             "funding": fund, "bias": bias, "turn": turn, "ts": now}
+        _PRE_CTX[sym] = d
+        out.append(d)
+    for k in [k for k, v in _PRE_CTX.items() if now - v["ts"] > 4 * 3600]: _PRE_CTX.pop(k, None)
+    return out
+
+
+def format_pre(d: dict) -> str:
+    bias = {"up": "⬆️ вверх", "down": "⬇️ вниз", "none": "неясно"}[d["bias"]]
+    bits = []
+    if d.get("taker") is not None: bits.append(f"тейкеры {d['taker'] * 100:.0f}% покупают")
+    if d.get("ls") is not None: bits.append(f"аккаунтов в лонгах {d['ls'] * 100:.0f}%")
+    if d.get("funding") is not None: bits.append(f"funding {d['funding']:+.3f}%")
+    lines = [f"⏳ <b>НАКОПЛЕНИЕ · {d['symbol']}</b>",
+             f"OI {d['oi']:+.1f}% за 15м · цена {d['px']:+.1f}% (тихо)",
+             f"🧭 Уклон: <b>{bias}</b>" + (f" · {' · '.join(bits)}" if bits else ""),
+             "⚠️ Предупреждение, не сигнал входа."]
+    return "\n".join(lines)
+
+
+def scan() -> List[Alert]:
+    now = time.time()
+    STATE["scans"] += 1
+    STATE["first_ts"] = STATE["first_ts"] or now
+    STATE["last_ts"] = now
+    items = fetch_tickers()
+    if items is None:
+        STATE["last_error"] = "Bybit tickers olinmadi"
+        return []
+    STATE["last_error"] = ""
+    uni = _update_history(items, now)
+    cands = _prefilter(now, uni)
+    STATE["universe"], STATE["candidates"] = len(uni), len(cands)
+    try: PRE_QUEUE.extend(pre_scan(now, uni, {x[1] for x in cands}))
+    except Exception: pass
+    if not cands: return []
+
+    room = C.PUMP_MAX_ALERTS_PER_HOUR - _sent_last_hour()
+    if room <= 0: return []
+
+    regime = "neutral"
+
+    out: List[Alert] = []
+    def one(item):
+        _, sym, turn = item
+        try:
+            c = A.bybit_klines(sym, "1", win_len())
+            if not c: return sym, None
+            oi = _oi_change(sym, now)
+            res = evaluate(sym, c, oi, regime, turn, tk=_TK.get(sym))
+            if res["alert"]: res = _full_eval(sym, c, oi, regime, turn, res)
+            return sym, res
+        except Exception:
+            return sym, None
+
+    with ThreadPoolExecutor(max_workers=max(1, C.PUMP_WORKERS)) as ex:
+        results = list(ex.map(one, cands))
+    for sym, res in results:
+        if not res: continue
+        a = res["alert"]
+        if not a: continue
+        if _recent(sym, a.side, C.PUMP_COOLDOWN_SECONDS): continue
+        if a.score < C.PUMP_OPP_MIN_SCORE and _recent_opposite(sym, a.side, C.PUMP_OPP_LOCK_SECONDS): continue
+        if _recent_sl(sym, a.side, C.PUMP_SL_COOLDOWN_SECONDS): continue
+        out.append(a)
+    STATE["last_dur"] = round(time.time() - now, 1)
+    out.sort(key=lambda x: -x.score)
+    out = out[:min(C.PUMP_MAX_ALERTS_PER_SCAN, room)]
+    STATE["alerts"] += len(out)
+    return out
+
+
+def check(symbol: str) -> Optional[dict]:
+    c = A.bybit_klines(symbol, "1", win_len())
+    if not c: return None
+    now = time.time()
+    regime = "neutral"
+    oi = _oi_change(symbol, now)
+    with _DATA_LOCK: tk = dict(_TK.get(symbol) or {}) or None
+    turn = (tk or {}).get("turn", 0.0)
+    res = evaluate(symbol, c, oi, regime, turn, tk=tk)
+    if res["alert"]: res = _full_eval(symbol, c, oi, regime, turn, res)
+    return res
+
+
+def _pct(a: Alert, v: float) -> str:
+    return f"{(v - a.entry) / a.entry * 100:+.2f}%"
+
+
+def grade_of(score: int):
+    if score >= 85: return "A+", "#2ecc71"
+    if score >= 75: return "A", "#2ecc71"
+    if score >= 65: return "B", "#f5b942"
+    if score >= 55: return "C", "#f08a4b"
+    return "D", "#e5484d"
+
+
+def format_alert(a: Alert) -> str:
+    from engine.tg import p
+    from engine.trail import bar
+    up = a.kind == "PUMP"
+    head = "🚀 PUMP" if up else "🩸 DUMP"
+    fire = " 🔥" if a.score >= 80 else ""
+    grade, _ = grade_of(a.score)
+    hours = C.PUMP_EXPIRE_CANDLES * 5 / 60
+    risk = abs(a.entry - a.sl)
+    long_ = a.side == "LONG"
+    limit_px = a.entry + (0.5 * risk if long_ else -0.5 * risk)
+
+    mv = f"📊 {a.ch5:+.1f}%/5м · {a.ch15:+.1f}%/15м · объём ×{a.vol_x:.1f}"
+    bits = []
+    if a.oi_chg is not None: bits.append(f"OI {a.oi_chg:+.1f}%")
+    if a.ob_share is not None: bits.append(f"стакан {a.ob_share * 100:.0f}% за")
+    if a.funding is not None and abs(a.funding) >= 0.05: bits.append(f"funding {a.funding:+.2f}%")
+    if a.taker is not None: bits.append(f"тейкеры {a.taker * 100:.0f}%")
+    if a.crowd is not None: bits.append(f"L/S {a.crowd * 100:.0f}% за")
+    if a.liq_with >= C.PUMP_LIQ_MIN_USD: bits.append(f"ликв. ${a.liq_with / 1000:.0f}k")
+    ctx = []
+    if a.breakout: ctx.append(f"пробой {C.PUMP_BREAKOUT_HOURS}ч")
+    tr = {"up": "↑", "down": "↓", "flat": "→"}.get(a.trend or "")
+    if tr: ctx.append(f"тренд 1ч {tr}")
+
+    lines = [
+        f"{head} · <b>{a.symbol}</b>{fire}",
+        f"{bar(a.score)} <b>{grade}</b> · {a.score}/100 · <b>{a.side}</b>",
+        "",
+        f"🎯 Вход <code>{p(a.entry)}</code>",
+        f"🛑 SL <code>{p(a.sl)}</code> ({_pct(a, a.sl)})",
+        f"✅ TP1 <code>{p(a.tp1)}</code> ({_pct(a, a.tp1)}) · TP2 <code>{p(a.tp2)}</code> ({_pct(a, a.tp2)})",
+    ]
+    if a.tp3:
+        lines.append(f"🏆 TP3 <code>{p(a.tp3)}</code> ({_pct(a, a.tp3)}) · закрытие 40/30/30")
+    if C.PUMP_BE_AT_R > 0:
+        be_px = a.entry + (C.PUMP_BE_AT_R * risk if long_ else -C.PUMP_BE_AT_R * risk)
+        lines.append(f"🔒 При <code>{p(be_px)}</code> (+{C.PUMP_BE_AT_R:g}R) — SL в безубыток <code>{p(a.entry)}</code>")
+    lines += ["", mv]
+    if bits: lines.append("🧭 " + " · ".join(bits))
+    if ctx: lines.append("🧱 " + " · ".join(ctx))
+    if getattr(a, "xex_line", ""): lines.append("🌐 " + a.xex_line)
+    note = pre_note(a.symbol, a.side)
+    if note: lines.append(note)
+    chase = "выше" if long_ else "ниже"
+    lines.append(f"⏱ ~{hours:.0f} ч · не догонять {chase} <code>{p(limit_px)}</code>")
+    lines.append("💡 Подсказки по SL/TP придут ответом на это сообщение")
+    return "\n".join(lines)
+
+
+def format_check(symbol: str, res: dict) -> str:
+    m, a = res["m"], res["alert"]
+    lines = [f"🔎 {symbol} — детектор pump/dump (1m)\n"]
+    if "ch5" in m: lines.append(f"Движение: {m['ch5']:+.2f}% / 5м, {m['ch15']:+.2f}% / 15м (порог {m.get('t5', C.PUMP_MOVE_5M_PCT):.2g}% / {m.get('t15', C.PUMP_MOVE_15M_PCT):.2g}%)")
+    if "vol_x" in m: lines.append(f"Объём: x{m['vol_x']:.1f} (нужно x{C.PUMP_VOL_X:g}), пик x{m['peak_x']:.1f}")
+    if "ext" in m: lines.append(f"Ушла за 30 мин: {m['ext']:.1f}% (макс. {C.PUMP_MAX_EXT_PCT:g}%)")
+    if "retr" in m: lines.append(f"Откат от экстремума: {m['retr'] * 100:.0f}% (макс. {MAX_RETRACE * 100:.0f}%)")
+    if m.get("breakout") is not None: lines.append("Пробой диапазона: " + ("да ✅" if m["breakout"] else "нет ❌"))
+    if "pullback" in m: lines.append(f"Откат внутри импульса: {m['pullback'] * 100:.0f}% (нужно от {C.PUMP_MIN_PULLBACK * 100:.0f}%)")
+    if "cost_r" in m: lines.append(f"Риск {m['risk_pct']:.1f}% · издержки {m['cost_r']:.2f}R (макс. {C.PUMP_MAX_COST_R:.2f}R)")
+    if m.get("trend"): lines.append(f"Тренд 1ч: {m['trend']}" + (", линия пробита ✅" if m.get("line_broken") else ""))
+    if "move_atr" in m: lines.append(f"Движение в ATR: {m['move_atr']:.1f}× (нужно от {C.PUMP_MIN_ATR_MULT:g}×)")
+    if "spread" in m: lines.append(f"Спред: {m['spread']:.2f}% (макс. {C.PUMP_MAX_SPREAD_PCT:g}%)")
+    if "pressure" in m: lines.append(f"Давление: {m['pressure']:+.2f} (нужно от {C.PUMP_MIN_PRESSURE:g})")
+    if m.get("funding") is not None: lines.append(f"Funding: {m['funding']:+.3f}%")
+    if m.get("ob_share") is not None: lines.append(f"Стакан за движение: {m['ob_share'] * 100:.0f}%")
+    if "score" in m: lines.append(f"Скор: {m['score']}/100 (порог {C.PUMP_MIN_SCORE})")
+    lines.append("")
+    if a: lines.append(f"✅ Условия выполнены: {a.kind} ({a.side}). Сигнал отправился бы.")
+    else: lines.append(f"❌ Не проходит: {res['reject']}")
+    return "\n".join(lines)
+
+
+def _aggregate_5m(c1: list) -> list:
+    out, cur, key = [], [], None
+    for x in c1:
+        k = x[0] // 300000
+        if k != key:
+            if len(cur) == 5:
+                out.append((cur[0][0] // 300000 * 300000, cur[0][1], max(y[2] for y in cur),
+                            min(y[3] for y in cur), cur[-1][4], sum(y[5] for y in cur)))
+            cur, key = [], k
+        cur.append(x)
+    if len(cur) == 5:
+        out.append((cur[0][0] // 300000 * 300000, cur[0][1], max(y[2] for y in cur),
+                    min(y[3] for y in cur), cur[-1][4], sum(y[5] for y in cur)))
+    return out
+
+
+def backtest(symbol: str, bars: Optional[int] = None, btc_hist: Optional[list] = None) -> Optional[dict]:
+    bars = bars or C.PUMP_BACKTEST_BARS
+    c1 = A.bybit_klines_history(symbol, "1", bars)
+    if len(c1) < 400: return None
+    b5 = _aggregate_5m(c1)
+    h1: list = []
+    if C.PUMP_TREND_FILTER: h1 = A.bybit_klines_history(symbol, "60", len(c1) // 60 + 130)
+    
+    exp = C.PUMP_EXPIRE_CANDLES * 5
+    cool = max(1, C.PUMP_COOLDOWN_SECONDS // 60)
+    trades: List[dict] = []
+    W = win_len()
+    k, i, kh = 0, W - 1, 0
+    while i < len(c1) - 1:
+        w = c1[i - (W - 1):i + 1]
+        res = evaluate(symbol, w, None, "neutral", 0.0, now_ms=w[-1][0])
+        if res["alert"]:
+            while k < len(b5) and b5[k][0] + 300000 <= w[-1][0] + 60000: k += 1
+            while kh < len(h1) and h1[kh][0] + 3600000 <= w[-1][0] + 60000: kh += 1
+            res = evaluate(symbol, w, None, "neutral", 0.0, now_ms=w[-1][0],
+                           c5=b5[max(0, k - 130):k], c1h=(h1[max(0, kh - 120):kh] if h1 else None))
+        a = res["alert"]
+        if not a:
+            i += 1
+            continue
+        end = min(len(c1), i + 1 + exp)
+        hit1, status, gross = False, None, None
+        bt_risk, bt_mfe, bt_long = abs(a.entry - a.sl), 0.0, a.side == "LONG"
+        for j in range(i + 1, end):
+            armed = bool(C.PUMP_BE_AT_R > 0 and not hit1 and bt_mfe >= C.PUMP_BE_AT_R)
+            if bt_risk > 0:
+                bt_mfe = max(bt_mfe, ((c1[j][2] - a.entry) if bt_long else (a.entry - c1[j][3])) / bt_risk)
+            if a.tp3:
+                hit1, status, gross = sim.step3(a.side, a.entry, a.sl, a.tp1, a.tp2, a.tp3, 1.0, 2.0,
+                                                a.rr3, int(hit1), c1[j][2], c1[j][3], armed)
+            else:
+                hit1, status, gross = sim.step(a.side, a.entry, a.sl, a.tp1, a.tp2, 1.0, 2.0,
+                                               hit1, c1[j][2], c1[j][3], armed)
+            if status: break
+        if not status:
+            if end - i - 1 < exp: break
+            status = "expired"
+            gross = (sim.expire_gross3(a.side, a.entry, a.sl, 1.0, 2.0, int(hit1), c1[end - 1][4]) if a.tp3
+                     else sim.expire_gross(a.side, a.entry, a.sl, 1.0, hit1, c1[end - 1][4]))
+        cost = sim.cost_r(a.entry, a.sl, C.FEE_PCT, C.SLIPPAGE_PCT)
+        trades.append({"side": a.side, "score": a.score, "status": status, "tp3": bool(a.tp3),
+                       "gross": gross, "net": gross - cost, "cost": cost})
+        i += cool
+    return {"symbol": symbol, "bars": len(c1), "trades": trades}
+
+
+def why(symbol: str, bars: Optional[int] = None) -> Optional[dict]:
+    import re
+    bars = bars or C.PUMP_BACKTEST_BARS
+    c1 = A.bybit_klines_history(symbol, "1", bars)
+    if len(c1) < 400: return None
+    b5 = _aggregate_5m(c1)
+    h1: list = A.bybit_klines_history(symbol, "60", len(c1) // 60 + 130) if C.PUMP_TREND_FILTER else []
+    stats: Dict[str, dict] = {}
+    starts: Dict[str, dict] = {}
+    passed, moving, episodes = 0, 0, 0
+    quiet, ep_age = 99, 99
+    top = {"ch": 0.0, "ts": 0}
+    k = kh = 0
+    W = win_len()
+    for i in range(W - 1, len(c1) - 1):
+        w = c1[i - (W - 1):i + 1]
+        res = evaluate(symbol, w, None, "neutral", 0.0, now_ms=w[-1][0])
+        if res["alert"]:
+            while k < len(b5) and b5[k][0] + 300000 <= w[-1][0] + 60000: k += 1
+            while kh < len(h1) and h1[kh][0] + 3600000 <= w[-1][0] + 60000: kh += 1
+            res = evaluate(symbol, w, None, "neutral", 0.0, now_ms=w[-1][0],
+                           c5=b5[max(0, k - 130):k], c1h=(h1[max(0, kh - 120):kh] if h1 else None))
+        m = res.get("m") or {}
+        if "ch5" in m and max(abs(m["ch5"]), abs(m.get("ch15", 0))) > top["ch"]:
+            top = {"ch": max(abs(m["ch5"]), abs(m.get("ch15", 0))), "ts": w[-1][0]}
+        if res["alert"]:
+            if quiet >= 15: episodes += 1; ep_age = 0
+            quiet = 0
+            ep_age += 1
+            moving += 1
+            passed += 1
+            continue
+        reason = res["reject"] or "?"
+        if reason.startswith("движение ниже порога") or reason.startswith("недостаточно истории"): quiet += 1; continue
+        if quiet >= 15: episodes += 1; ep_age = 0
+        quiet = 0
+        moving += 1
+        key = re.sub(r"[-+]?\d+(?:[.,]\d+)?", "#", reason)
+        d = stats.setdefault(key, {"n": 0, "ts": w[-1][0], "ex": reason})
+        d["n"] += 1
+        if ep_age < 8:
+            ds = starts.setdefault(key, {"n": 0, "ts": w[-1][0], "ex": reason})
+            ds["n"] += 1
+        ep_age += 1
+    return {"symbol": symbol, "bars": len(c1), "moving": moving, "passed": passed,
+            "stats": sorted(stats.values(), key=lambda x: -x["n"]), "top": top,
+            "episodes": episodes, "starts": sorted(starts.values(), key=lambda x: -x["n"])}
+
+
+def format_why(r: dict) -> str:
+    off = C.STATS_TZ_OFFSET * 3600
+    def hm(ms): return time.strftime("%d.%m %H:%M", time.gmtime(ms / 1000 + off))
+    lines = [f"🔬 {r['symbol']}: почему не было сигнала (~{r['bars'] / 1440:.1f} дн., 1m)", ""]
+    if r["top"]["ts"]: lines.append(f"Макс. движение за 5м/15м: {r['top']['ch']:.1f}% (около {hm(r['top']['ts'])})")
+    lines.append(f"Минут с движением выше порога: {r['moving']} · из них прошли все фильтры: {r['passed']}")
+    if not r["stats"]:
+        lines.append("\nОтказов по фильтрам нет.")
+        return "\n".join(lines)
+    if r.get("starts"):
+        lines.append(f"\nВ НАЧАЛЕ движения (первые 8 мин, эпизодов: {r.get('episodes', 0)}) — что блокировало вход:")
+        for d in r["starts"][:5]: lines.append(f"• ×{d['n']} — {d['ex']}\n   ({hm(d['ts'])})")
+    lines.append("\nГлавные причины отказа за всё время (минут · первый пример):")
+    for d in r["stats"][:6]: lines.append(f"• ×{d['n']} — {d['ex']}\n   ({hm(d['ts'])})")
+    lines.append("\nНастройки: config.py (GitHub) → redeploy.")
+    return "\n".join(lines)[:3800]
+
+
+def backtest_many(symbols: List[str]) -> Optional[dict]:
+    allt, per, ok = [], [], 0
+    bars = 0
+    for sym in symbols:
+        r = backtest(sym)
+        if not r: continue
+        ok += 1
+        bars += r["bars"]
+        allt.extend(r["trades"])
+        per.append((sym, len(r["trades"]), sum(t["net"] for t in r["trades"])))
+    if not ok: return None
+    return summarize(allt, per, ok, bars)
+
+
+def summarize(trades: List[dict], per: list, ok: int, bars: int) -> dict:
+    n = len(trades)
+    nets = [t["net"] for t in trades]
+    gains, losses = sum(x for x in nets if x > 0), -sum(x for x in nets if x < 0)
+    by_status: Dict[str, int] = {}
+    for t in trades: by_status[t["status"]] = by_status.get(t["status"], 0) + 1
+    return {
+        "symbols_ok": ok, "bars": bars, "trades": n,
+        "wins": sum(1 for x in nets if x > 0),
+        "winrate": round(sum(1 for x in nets if x > 0) / n * 100, 1) if n else 0,
+        "total_R": round(sum(nets), 2),
+        "gross_R": round(sum(t["gross"] for t in trades), 2),
+        "cost_R": round(sum(t["cost"] for t in trades), 2),
+        "avg_R": round(sum(nets) / n, 2) if n else 0,
+        "pf": round(gains / losses, 2) if losses > 0 else None,
+        "by_status": by_status, "strong": sum(1 for t in trades if t.get("tp3")),
+        "per_symbol": sorted(per, key=lambda x: -x[2]),
+        "profitable_symbols": sum(1 for _, nn, r in per if nn and r > 0),
+        "active_symbols": sum(1 for _, nn, _ in per if nn),
+    }
+
+
+def format_backtest(r: dict) -> str:
+    days = r["bars"] / max(r["symbols_ok"], 1) / 60 / 24
+    n = r["trades"]
+    pf = r["pf"] if r["pf"] is not None else "—"
+    bs = r["by_status"]
+    lines = [
+        f"🧪 Pump/Dump бэктест, ~{days:.1f} дн., токенов: {r['symbols_ok']}", "",
+        f"Сделок: {n}",
+        f"Прибыльных: {r['wins']} ({r['winrate']}%)",
+        f"Итого (после издержек): {r['total_R']:+.2f}R",
+        f"До издержек: {r['gross_R']:+.2f}R | издержки: -{r['cost_R']:.2f}R",
+        f"Среднее: {r['avg_R']:+.2f}R | Profit factor: {pf}",
+        f"TP3: {bs.get('tp3', 0)} | TP2: {bs.get('tp2', 0)} | TP1+TP2: {bs.get('lock', 0)} | "
+        f"TP1+BE: {bs.get('be', 0)} | BE(0R): {bs.get('be0', 0)} | SL: {bs.get('sl', 0)} | по сроку: {bs.get('expired', 0)}",
+        f"Сильных (с TP3): {r.get('strong', 0)}",
+    ]
+    if r["active_symbols"]:
+        lines.append(f"Токенов в плюсе: {r['profitable_symbols']}/{r['active_symbols']}")
+        top = r["per_symbol"]
+        lines.append("Лучшие: " + ", ".join(f"{s} {t:+.1f}R" for s, nn, t in top[:3] if nn))
+        lines.append("Худшие: " + ", ".join(f"{s} {t:+.1f}R" for s, nn, t in top[-3:][::-1] if nn))
+    if n < 30:
+        lines.append("\n⚠️ Меньше 30 сделок — статистически ненадёжно.")
+    return "\n".join(lines)
+
+
+import asyncio
+from config import ADMIN_CHAT_IDS
+from engine import tg
+from engine.evaluator import evaluate_pending, get_stats, record_signal
+
+_lock = asyncio.Lock()
+
+
+def _is_admin(update) -> bool:
+    user = update.effective_user
+    return user is not None and user.id in ADMIN_CHAT_IDS
+
+
+async def _run(bot) -> int:
+    async with _lock:
+        alerts = await asyncio.to_thread(scan)
+        if alerts and await asyncio.to_thread(_paused):
+            alerts = []
+        sent = 0
+        for a in alerts:
+            a.sent_ts = int(time.time())
+            buf = None
+            if C.PUMP_SEND_CHART:
+                try:
+                    from engine.pump_chart import generate_pump_chart
+                    buf = await asyncio.to_thread(generate_pump_chart, a)
+                except Exception:
+                    pass
+            a.candles = []
+            delivered = await tg.broadcast(bot, ADMIN_CHAT_IDS, format_alert(a), buf, parse_mode="HTML",
+                                           reply_markup=tg.live_markup(a.symbol, a.sent_ts),
+                                           track=(a.symbol, TF, a.sent_ts))
+            buf = None
+            if not delivered: continue
+            try: await asyncio.to_thread(record_signal, a, a.sent_ts)
+            except Exception: pass
+            mark_sent(a)
+            from engine import features
+            await asyncio.to_thread(features.record, a)
+            sent += 1
+        pre, PRE_QUEUE[:] = list(PRE_QUEUE), []
+        for d in pre:
+            if not C.PUMP_PRE_STANDALONE or d["bias"] == "none": continue
+            try: await tg.broadcast(bot, ADMIN_CHAT_IDS, format_pre(d), None, parse_mode="HTML")
+            except Exception: pass
+        if sent: gc.collect()
+        return sent
+
+
+async def _job_scan(context):
+    if not C.USE_PUMP_DETECTOR or _lock.locked(): return
+    try: await _run(context.bot)
+    except Exception as e:
+        STATE["last_error"] = str(e)[:120]
+        logger.error(f"Pump skanerlashda xato: {e}")
+
+
+def _progress_text(ev: dict) -> str:
+    return tg.progress_text(ev, "pump")
+
+
+async def _job_eval(context):
+    events: list = []
+    try:
+        closed = await asyncio.to_thread(
+            evaluate_pending, A.bybit_klines, TF, EVAL_INTERVAL, C.PUMP_EXPIRE_CANDLES, events,
+            C.PUMP_STALE_CANDLES, C.PUMP_STALE_MIN_MFE_R)
+    except Exception as e:
+        logger.error(f"Pump baholashda xato: {e}")
+        return
+    for ev in events:
+        await tg.notify(context.bot, ADMIN_CHAT_IDS, _progress_text(ev),
+                        ev["symbol"], ev.get("tf", TF), ev.get("sent_ts"))
+    for r in closed:
+        await tg.notify(context.bot, ADMIN_CHAT_IDS, tg.result_text(r, "pump"),
+                        r["symbol"], r.get("tf", TF), r.get("sent_ts"), unpin=True)
+    try:
+        from engine import trail
+        tips = await asyncio.to_thread(trail.check_open, A.bybit_klines, TF, EVAL_INTERVAL)
+    except Exception:
+        tips = []
+    for t in tips:
+        await tg.notify(context.bot, ADMIN_CHAT_IDS, t["text"], t["symbol"], t["tf"], t["sent_ts"],
+                        parse_mode="HTML")
+
+
+async def cmd_pd_scan(update, context):
+    if not _is_admin(update): return
+    if _lock.locked():
+        await update.message.reply_text("⏳ Скан уже идёт, подождите.")
+        return
+    warm = (time.time() - STATE["first_ts"]) / 60 if STATE["first_ts"] else 0
+    await update.message.reply_text("🔍 Проверяю резкие движения (pump/dump)...")
+    try: sent = await _run(context.bot)
+    except Exception:
+        await update.message.reply_text("❌ Ошибка при сканировании. Проверьте логи.")
+        return
+    text = (f"📊 Pump/Dump скан: монет в наблюдении {STATE['universe']}, "
+            f"кандидатов {STATE['candidates']}, отправлено {sent}.")
+    if warm < 5:
+        text += ("\n⏳ История цен ещё копится (нужно ~5 мин после запуска; для порога 15м — ~15 мин).")
+    if STATE["last_error"]: text += f"\n⚠️ {STATE['last_error']}"
+    await update.message.reply_text(text)
+
+
+async def cmd_pd_check(update, context):
+    if not _is_admin(update): return
+    if not context.args:
+        await update.message.reply_text("Пример: /pd_check PEPEUSDT")
+        return
+    symbol = context.args[0].upper()
+    res = await asyncio.to_thread(check, symbol)
+    if not res:
+        await update.message.reply_text("❌ Не удалось получить данные (проверьте символ).")
+        return
+    await update.message.reply_text(format_check(symbol, res))
+
+
+async def cmd_pd_stats(update, context):
+    if not _is_admin(update): return
+    st = await asyncio.to_thread(get_stats, TF)
+    bs = st["by_status"]
+    pf = st["profit_factor"] if st["profit_factor"] is not None else "—"
+    text = (
+        "📈 Статистика pump/dump (после издержек):\n\n"
+        f"Закрытых: {st['total_closed']}\n"
+        f"Прибыльных: {st['wins']} ({st['winrate_pct']}%)\n"
+        f"Итого: {st['total_r']:+.2f}R (до издержек {st['gross_total_r']:+.2f}R)\n"
+        f"Среднее: {st['avg_r']:+.2f}R | Profit factor: {pf}\n"
+        f"Открытых: {st['pending']}\n\n"
+        f"TP3: {bs.get('tp3', 0)} | TP2: {bs.get('tp2', 0)} | TP1+TP2: {bs.get('lock', 0)} | "
+        f"TP1+BE: {bs.get('be', 0)} | BE(0R): {bs.get('be0', 0)} | SL: {bs.get('sl', 0)} | Истёк срок: {bs.get('expired', 0)}"
+        + (f" | Затух: {bs.get('stale', 0)}" if bs.get('stale') else "")
+        + "\n\nПодробно: /pd_detail"
+    )
+    if st["total_closed"] < 30: text += "\n\n⚠️ Меньше 30 сделок — выводы делать рано."
+    await update.message.reply_text(text)
+
+
+async def cmd_pd_detail(update, context):
+    if not _is_admin(update): return
+    from engine.evaluator import breakdown_text
+    text = await asyncio.to_thread(breakdown_text, TF)
+    await update.message.reply_text(text)
+
+
+_bt_lock = asyncio.Lock()
+
+
+async def cmd_pd_backtest(update, context):
+    if not _is_admin(update): return
+    if _bt_lock.locked():
+        await update.message.reply_text("⏳ Бэктест уже идёт, подождите.")
+        return
+    async with _bt_lock:
+        if context.args:
+            syms = [context.args[0].upper()]
+            await update.message.reply_text(f"🧪 {syms[0]}: бэктест pump/dump (до 1 мин)...")
+        else:
+            n = C.BACKTEST_TOP_N
+            syms = await asyncio.to_thread(lambda: A.universe()[:n])
+            await update.message.reply_text(
+                f"🧪 Бэктест pump/dump по {len(syms)} токенам (~{C.PUMP_BACKTEST_BARS / 1440:.0f} дн.). "
+                "Это займёт 1–3 минуты...")
+        r = await asyncio.to_thread(backtest_many, syms)
+    if not r:
+        await update.message.reply_text("❌ Не удалось получить данные.")
+        return
+    await update.message.reply_text(format_backtest(r))
+
+
+async def cmd_pd_why(update, context):
+    if not _is_admin(update): return
+    if not context.args:
+        await update.message.reply_text("Использование: /pd_why EVAAUSDT")
+        return
+    if _bt_lock.locked():
+        await update.message.reply_text("⏳ Бэктест уже идёт, подождите.")
+        return
+    sym = context.args[0].upper()
+    if not sym.endswith("USDT"): sym += "USDT"
+    async with _bt_lock:
+        await update.message.reply_text(f"🔬 {sym}: разбираю причины отказов (до 1 мин)...")
+        r = await asyncio.to_thread(why, sym)
+    if not r:
+        await update.message.reply_text("❌ Не удалось получить данные.")
+        return
+    await update.message.reply_text(format_why(r))
+
+
+def _liq_on() -> bool:
+    try:
+        from engine import liq
+        return bool(liq.STATE["connected"])
+    except Exception:
+        return False
+
+
+def settings_text() -> str:
+    return (
+        f"🚀 <b>Pump/Dump</b>: {'вкл' if C.USE_PUMP_DETECTOR else 'выкл'} · "
+        f"скор ≥{C.PUMP_MIN_SCORE} · мягкие фильтры: {'да' if C.PUMP_SOFT else 'нет'}\n"
+        f"Порог: {C.PUMP_MOVE_5M_PCT:g}%/5м, {C.PUMP_MOVE_15M_PCT:g}%/15м"
+        f"{f', ⚡{C.PUMP_MOVE_3M_PCT:g}%/3м' if C.PUMP_MOVE_3M_PCT > 0 else ''} · объём ×{C.PUMP_VOL_X:g} · "
+        f"оборот ≥{C.PUMP_MIN_TURNOVER_USDT / 1e6:g}M{'' if C.PUMP_MAX_TURNOVER_USDT >= 1e10 else ' до ' + format(C.PUMP_MAX_TURNOVER_USDT / 1e6, 'g') + 'M'}"
+        f"{' · порог по размеру: да' if C.PUMP_SIZE_SCALE else ''}\n"
+        f"Фильтр тренда 1ч: {'жёсткий' if C.PUMP_TREND_HARD else 'мягкий'} · безубыток при +{C.PUMP_BE_AT_R:g}R\n"
+        f"Скан {C.PUMP_SCAN_INTERVAL_SECONDS} с · cooldown {C.PUMP_COOLDOWN_SECONDS // 60} мин · "
+        f"макс. {C.PUMP_MAX_ALERTS_PER_HOUR}/час · пауза после {C.PUMP_PAUSE_AFTER_SL} SL\n"
+        f"Контекст: тейкеры+L/S {'да' if C.PUMP_USE_CTX else 'нет'} · ликвидации "
+        f"{('онлайн' if _liq_on() else 'нет связи') if C.PUMP_USE_LIQ else 'выкл'} · "
+        f"накопление (OI↑, цена тихо): {'да' if C.PUMP_PRE else 'нет'}\n"
+        f"Подсказки SL/TP: {'да' if C.PUMP_TRAIL else 'нет'} · reply: {'да' if C.REPLY_TO_SIGNAL else 'нет'} · "
+        f"закреп: {'да' if C.PIN_ACTIVE_SIGNALS else 'нет'}\n"
+    )
+
+
+def register(app):
+    from telegram.ext import CommandHandler
+    app.add_handler(CommandHandler("pd_scan", cmd_pd_scan))
+    app.add_handler(CommandHandler("pd_check", cmd_pd_check))
+    app.add_handler(CommandHandler("pd_stats", cmd_pd_stats))
+    app.add_handler(CommandHandler("pd_detail", cmd_pd_detail))
+    app.add_handler(CommandHandler("pd_backtest", cmd_pd_backtest))
+    app.add_handler(CommandHandler("pd_why", cmd_pd_why))
+    if not C.USE_PUMP_DETECTOR:
+        logger.info("Pump detektori hozir o'chirilgan")
+    interval = max(30, C.PUMP_SCAN_INTERVAL_SECONDS)
+    first = interval - (time.time() % interval) + 5
+    app.job_queue.run_repeating(_job_scan, interval=interval, first=first, name="pump_scan")
+    app.job_queue.run_repeating(_job_eval, interval=300, first=90, name="pump_eval")
+    logger.info(f"Pump detektori ishga tushdi: har {interval} s")
