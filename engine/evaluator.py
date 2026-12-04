@@ -209,6 +209,44 @@ def evaluate_pending(get_klines_fn, tf: str, interval: str, expire_candles: int,
             logger.warning(f"{symbol} [{tf}] baholashda xato: {e}")
             continue
     return closed
+
+
+def _summary(rows) -> dict:
+    n = len(rows)
+    vals = [r for _, r in rows]
+    wins = sum(1 for r in vals if r > 0)
+    gains = sum(r for r in vals if r > 0)
+    losses = -sum(r for r in vals if r < 0)
+    return {
+        "total_closed": n,
+        "wins": wins,
+        "winrate_pct": round(wins / n * 100, 1) if n else 0,
+        "total_r": round(sum(vals), 2),
+        "avg_r": round(sum(vals) / n, 2) if n else 0,
+        "profit_factor": round(gains / losses, 2) if losses > 0 else None,
+        "best": max(rows, key=lambda x: x[1]) if rows else None,
+        "worst": min(rows, key=lambda x: x[1]) if rows else None,
+    }
+
+
+def get_stats(tf: str) -> dict:
+    with db.tx() as conn:
+        rows = conn.execute(
+            "SELECT symbol, result_r FROM signals WHERE tf=? AND status!='open' "
+            "AND result_r IS NOT NULL", (tf,)).fetchall()
+        pending = conn.execute(
+            "SELECT COUNT(*) FROM signals WHERE tf=? AND status='open'", (tf,)).fetchone()[0]
+        by_status = dict(conn.execute(
+            "SELECT status, COUNT(*) FROM signals WHERE tf=? AND status!='open' GROUP BY status",
+            (tf,)).fetchall())
+        gross = conn.execute(
+            "SELECT COALESCE(SUM(gross_r),0) FROM signals WHERE tf=? AND status!='open' "
+            "AND gross_r IS NOT NULL", (tf,)).fetchone()[0]
+    out = _summary(rows)
+    out.update(pending=pending, by_status=by_status, gross_total_r=round(float(gross), 2))
+    return out
+
+
 def get_stats_since(seconds_ago: int, tf: Optional[str] = None,
                     exclude_tf: Optional[str] = None) -> dict:
     cutoff = int(time.time()) - seconds_ago
@@ -230,21 +268,72 @@ def get_stats_since(seconds_ago: int, tf: Optional[str] = None,
     out["total_sent"] = total_sent
     return out
 
-def _summary(rows) -> dict:
-    n = len(rows)
-    vals = [r for _, r in rows]
-    wins = sum(1 for r in vals if r > 0)
-    gains = sum(r for r in vals if r > 0)
-    losses = -sum(r for r in vals if r < 0)
-    return {
-        "total_closed": n,
-        "wins": wins,
-        "winrate_pct": round(wins / n * 100, 1) if n else 0,
-        "total_r": round(sum(vals), 2),
-        "avg_r": round(sum(vals) / n, 2) if n else 0,
-        "profit_factor": round(gains / losses, 2) if losses > 0 else None,
-        "best": max(rows, key=lambda x: x[1]) if rows else None,
-        "worst": min(rows, key=lambda x: x[1]) if rows else None,
-    }
 
-# Qolgan funksiyalar (get_stats, breakdown_text, h.k.) o'zgarmaydi, eski fayldan qoladi.
+def _grp(rows) -> str:
+    n = len(rows)
+    vals = [r[4] for r in rows]
+    wins = sum(1 for v in vals if v > 0)
+    return f"{n} сд · {wins / n * 100:.0f}% · {sum(vals):+.1f}R (ср. {sum(vals) / n:+.2f}R)"
+
+
+def breakdown_text(tf: str) -> str:
+    with db.tx() as conn:
+        rows = conn.execute(
+            "SELECT sent_ts, score, side, status, result_r, mfe_r, mae_r FROM signals "
+            "WHERE tf=? AND status!='open' AND result_r IS NOT NULL", (tf,)).fetchall()
+    n = len(rows)
+    if n < 5:
+        return f"Пока мало закрытых сделок ({n}) — подробный разбор появится после 5+."
+
+    out = [f"🔬 Разбор {n} закрытых сделок (после издержек)", ""]
+
+    def block(title, keyf, order):
+        groups = {}
+        for r in rows:
+            groups.setdefault(keyf(r), []).append(r)
+        lines = [title]
+        for k in order:
+            if k in groups:
+                lines.append(f"• {k}: {_grp(groups[k])}")
+        out.extend(lines + [""])
+
+    tz = C.STATS_TZ_OFFSET
+
+    def hour_block(r):
+        h = (int(r[0]) // 3600 + tz) % 24
+        a = h // 6 * 6
+        return f"{a:02d}–{a + 6:02d}ч"
+    block(f"🕒 По времени (UTC{tz:+d})", hour_block, ["00–06ч", "06–12ч", "12–18ч", "18–24ч"])
+
+    def score_block(r):
+        s = r[1]
+        return "90+" if s >= 90 else ("80–89" if s >= 80 else ("70–79" if s >= 70 else "<70"))
+    block("⭐ По баллу", score_block, ["<70", "70–79", "80–89", "90+"])
+    block("↕️ По стороне", lambda r: r[2], ["LONG", "SHORT"])
+
+    with_mfe = [r for r in rows if r[5] is not None]
+    if with_mfe:
+        def avg(xs):
+            return sum(xs) / len(xs) if xs else 0.0
+        lines = [f"📏 MFE/MAE ({len(with_mfe)} сд.)"]
+        exp = [r for r in with_mfe if r[3] in ("expired", "stale")]
+        if exp:
+            weak = sum(1 for r in exp if r[5] < 0.5)
+            lines.append(f"• Истёк/затух: {len(exp)} · ср. MFE {avg([r[5] for r in exp]):.2f}R · "
+                         f"не дошли до +0.5R: {weak}/{len(exp)} · ср. итог {avg([r[4] for r in exp]):+.2f}R")
+        win = [r for r in with_mfe if r[3] in ("tp2", "tp3", "lock", "be")]
+        if win:
+            lines.append(f"• Прибыльные: {len(win)} · ср. MFE {avg([r[5] for r in win]):.2f}R "
+                         f"vs взято {avg([r[4] for r in win]):+.2f}R")
+        sl = [r for r in with_mfe if r[3] == "sl"]
+        if sl:
+            up = sum(1 for r in sl if r[5] >= 0.5)
+            lines.append(f"• SL: {len(sl)} · из них сначала шли в плюс ≥0.5R: {up}/{len(sl)} · "
+                         f"ср. MFE {avg([r[5] for r in sl]):.2f}R")
+        out.extend(lines + [""])
+    else:
+        out.append("📏 MFE/MAE: данные начнут копиться с новых сделок.\n")
+
+    if n < 30:
+        out.append("⚠️ Выборка мала — это ориентир, не вывод.")
+    return "\n".join(out)
