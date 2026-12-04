@@ -1,15 +1,10 @@
 """
-engine/trail.py  (v6.8)
+engine/trail.py  (v9.1)
 Ochiq pump/dump signallarida impuls KUCHINI o'lchaydi va SL / TP ni surish bo'yicha
 MASLAHAT xabari tayyorlaydi (xabar asl signalga reply + zakrep bo'lib boradi).
 
 Muhim: bu faqat ko'rsatma. Statistika (/pd_stats) avvalgidek qat'iy qoidalar bilan
 (sim.py) hisoblanadi — shuning uchun natijalar solishtirma bo'lib qoladi.
-
-Kuch (0-100) 3 ta narsadan:
-  * hajm   — oxirgi 2 ta yopilgan 5m sham hajmi / signaldan oldingi me'yoriy hajm
-  * bosim  — oxirgi 3 shamdan nechtasi harakat tomonida yopilgan
-  * qaytish — signaldan keyingi cho'qqidan qancha qaytib tushgan (kam = kuchli)
 """
 from __future__ import annotations
 
@@ -83,8 +78,13 @@ def measure(c: list, side: str, entry: float, risk: float, sent_ms: int) -> Opti
 def advise(m: dict, side: str, entry: float, sl: float, tp1: float, tp2: float,
            tp3: Optional[float], stage: int, key: Tuple[str, int], now: float) -> Optional[str]:
     """Xabar matni yoki None (hozir gapiradigan narsa yo'q / spam bo'lmasin)."""
-    long_ = side == "LONG"
+    
+    # Xato bermasligi uchun himoya (v9.1)
     risk = abs(entry - sl)
+    if risk <= 0:
+        return None
+
+    long_ = side == "LONG"
     d = 1 if long_ else -1
     price, r_now, label, score = m["price"], m["r_now"], m["label"], m["score"]
     post = m["post"]
