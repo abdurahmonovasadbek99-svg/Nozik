@@ -19,7 +19,7 @@ from config import (
     WEEKLY_REPORT_WEEKDAY,
     PORT,
 )
-from engine import db, tg, runtime_settings
+from engine import db, tg
 from engine.evaluator import init_db, get_stats_since
 from engine import features, xex
 from keepalive import start_self_ping
@@ -57,13 +57,12 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
     await update.message.reply_text(
-        "🤖 <b>Nozik</b> · v8.4\n"
+        "🤖 <b>Nozik</b> · v8.5\n"
         "Pump/Dump детектор\n\n"
         "🔍 /pd_scan — проверить рынок\n"
         "🎯 /pd_check SYMBOL — разбор монеты\n"
         "📊 /report · /pd_stats — статистика\n"
-        "🎚 /pd_mode — режим: sensitive / balanced / strict\n"
-        "⚙️ /params — параметры кнопками\n\n"
+        "⚙️ /settings — текущие настройки (меняются в config.py)\n\n"
         "Сигнал приходит с графиком; подсказки по SL/TP и итог — ответом на него (сигнал закреплён).",
         reply_markup=MAIN_MENU, parse_mode="HTML",
     )
@@ -91,7 +90,7 @@ async def cmd_settings(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"💸 Издержки: {C.FEE_PCT}% + {C.SLIPPAGE_PCT}% за сторону\n\n"
         + pump_detector.settings_text() + "\n"
         f"🗄 {db.BACKEND} · доступ: {len(ADMIN_CHAT_IDS)}\n"
-        "Изменить: /params или /set ИМЯ ЗНАЧЕНИЕ"
+        "Изменить: config.py (GitHub) → redeploy"
     )
     await update.message.reply_text(text, parse_mode="HTML")
 
@@ -113,8 +112,6 @@ async def cmd_xex(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def handle_menu_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not _is_admin(update):
-        return
-    if await runtime_settings.handle_text(update, context):
         return
     text = update.message.text
 
@@ -196,12 +193,10 @@ async def _post_init(app: Application):
         BotCommand("pd_scan", "Скан Pump/Dump"),
         BotCommand("pd_check", "Разбор одной монеты"),
         BotCommand("pd_why", "Почему нет сигнала по монете"),
-        BotCommand("pd_mode", "Режим: sensitive / balanced / strict"),
         BotCommand("pd_backtest", "Бэктест Pump/Dump"),
         BotCommand("report", "Отчёт 24ч / 7 дней"),
         BotCommand("pd_stats", "Статистика Pump/Dump"),
         BotCommand("features", "Что реально работает (по сделкам)"),
-        BotCommand("params", "Параметры кнопками"),
         BotCommand("settings", "Текущие настройки"),
     ])
 
@@ -218,7 +213,6 @@ def main():
         )
 
     init_db()
-    runtime_settings.init()   # v6.7: Telegram'dan saqlangan parametrlarni qo'llash (job'lardan OLDIN)
     if db.BACKEND != "postgres" and os.environ.get("RENDER"):
         logger.warning("SQLite + Render: statistika va cooldown har deploy'da o'chadi. "
                        "DATABASE_URL (PostgreSQL) o'rnating.")
@@ -234,7 +228,6 @@ def main():
     app.add_handler(CommandHandler("xex", cmd_xex))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_menu_text))
 
-    runtime_settings.register(app)  # /params, /set, /reset_param
     features.register(app)          # v7.0: /features
     pump_detector.register(app)  # pump/dump detektori (o'z job'lari bilan)
 
@@ -249,7 +242,7 @@ def main():
         days=(WEEKLY_REPORT_WEEKDAY,),
     )
 
-    logger.info("Nozik Bot v8.4 (Pump/Dump) ishga tushdi.")
+    logger.info("Nozik Bot v8.5 (Pump/Dump) ishga tushdi.")
     app.run_polling(drop_pending_updates=True)
 
 

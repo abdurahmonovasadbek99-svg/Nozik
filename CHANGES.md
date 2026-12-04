@@ -1,3 +1,24 @@
+# v8.5 (2026-12-04)
+
+**Sabab (110 yopilgan savdo, /pd_stats + /pd_detail):** win rate 50%, PF 1.02, +0.98R (xarajatgacha +7.72R, xarajat 6.74R).
+Ball <80: 37 savdo, -2.7R; 90+ ball 80-89 dan yaxshi emas.
+33 ta SL dan faqat 8 tasi avval +0.5R ga borgan (kirish kech). Telegramdagi /set o'zgarishlari amalda ishlamadi.
+
+**Olib tashlandi**
+- `engine/runtime_settings.py`, `/params`, `/set`, `/reset_param`, `/pd_mode` va presetlar. Strategiya sozlamalari faqat `config.py` dan olinadi
+  (Render env va bazadagi eski qiymatlar endi ta'sir qilmaydi; env faqat token/ADMIN_CHAT_IDS/DATABASE_URL/PORT/WEBAPP uchun).
+- BTC filtri (`USE_BTC_FILTER`, `PUMP_USE_BTC_BETA`) kodda False qilib qo'yildi.
+
+**O'zgardi**
+- `PUMP_MIN_TURNOVER_USDT` 1M -> 2M. `PUMP_MIN_SCORE` 55 -> 80.
+- `PUMP_TREND_HARD` 0 -> 1: 1h EMA20/50 trendiga qarshi pump/dump signali rad etiladi (avval faqat ball -25). Istisno (`PUMP_ALLOW_REVERSAL` = 1): trend chizig'i buzilgan bo'lsa (reversal) signal o'tadi, ball -12.
+- Yangi `PUMP_BE_AT_R` (0.5): TP1 dan oldin narx +0.5R ga yetsa SL kirishga suriladi; urilsa natija 0R (status `be0`, /pd_stats da "BE(0R)").
+  Signal kartasida shu narx ko'rsatiladi. Evaluator, backtest va sim.py bir xil qoidada.
+
+**Sinov:** sintetik shamlar bilan (sim, evaluator, soat filtri, config env'ni e'tiborsiz qoldirishi). Jonli Bybit/Telegramda sinalmagan.
+BE qiymati kichik namunaga (110 savdo) asoslangan — 1-2 hafta /pd_stats bilan tekshiring; yoqmasa config.py da `PUMP_BE_AT_R = 0` qiling.
+Trend filtri yoqmasa: `PUMP_TREND_HARD = _b("PUMP_TREND_HARD", "0")`.
+
 # v8.4
 
 **Tuzatildi**
