@@ -5,6 +5,7 @@ backtest bir xil qoidalardan foydalanadi, shuning uchun natijalar bir-biriga mos
 
 Qoidalar:
   - SL urilsa                         -> -1R
+  - v8.5: TP1 dan oldin narx +0.5R ga yetsa SL kirishga suriladi; urilsa -> 0R (status 'be0')
   - TP1 urilsa: 50% yopiladi, SL breakeven'ga suriladi
       - TP2 urilsa                    -> 0.5*RR1 + 0.5*RR2
       - kirish narxiga qaytsa         -> 0.5*RR1
@@ -46,14 +47,17 @@ def cost_r(entry: float, sl: float, fee_pct: float, slip_pct: float) -> float:
 
 
 def step(side: str, entry: float, sl: float, tp1: float, tp2: float,
-         rr1: float, rr2: float, hit1: bool, hi: float, lo: float
+         rr1: float, rr2: float, hit1: bool, hi: float, lo: float, be_armed: bool = False
          ) -> Tuple[bool, Optional[str], Optional[float]]:
     """Bitta YOPILGAN sham. Qaytaradi: (tp1_hit, status|None, gross_R|None).
-    status: 'sl' | 'be' | 'tp2' | None (hali ochiq)."""
+    status: 'sl' | 'be' | 'be0' | 'tp2' | None (hali ochiq).
+    be_armed (v8.5): TP1 dan oldin narx +PUMP_BE_AT_R ga borgan — SL kirish narxida, urilsa 'be0' (0R)."""
     long_ = side == "LONG"
-    stop = entry if hit1 else sl
+    stop = entry if (hit1 or be_armed) else sl
     if (lo <= stop) if long_ else (hi >= stop):
-        return hit1, ("be" if hit1 else "sl"), (0.5 * rr1 if hit1 else -1.0)
+        if hit1:
+            return hit1, "be", 0.5 * rr1
+        return hit1, ("be0" if be_armed else "sl"), (0.0 if be_armed else -1.0)
     if not hit1 and ((hi >= tp1) if long_ else (lo <= tp1)):
         hit1 = True
     if hit1 and ((hi >= tp2) if long_ else (lo <= tp2)):
@@ -81,15 +85,15 @@ W3 = (0.4, 0.3, 0.3)
 
 
 def step3(side: str, entry: float, sl: float, tp1: float, tp2: float, tp3: float,
-          rr1: float, rr2: float, rr3: float, stage: int, hi: float, lo: float
+          rr1: float, rr2: float, rr3: float, stage: int, hi: float, lo: float, be_armed: bool = False
           ) -> Tuple[int, Optional[str], Optional[float]]:
     """Bitta YOPILGAN sham. Qaytaradi: (stage, status|None, gross_R|None).
     status: 'sl' | 'be' | 'lock' (TP1+TP2 olingan, qoldiq TP1 da yopildi) | 'tp3' | None."""
     long_ = side == "LONG"
-    stop = sl if stage == 0 else (entry if stage == 1 else tp1)
+    stop = (entry if be_armed else sl) if stage == 0 else (entry if stage == 1 else tp1)
     if (lo <= stop) if long_ else (hi >= stop):
         if stage == 0:
-            return 0, "sl", -1.0
+            return (0, "be0", 0.0) if be_armed else (0, "sl", -1.0)
         if stage == 1:
             return 1, "be", W3[0] * rr1
         return 2, "lock", W3[0] * rr1 + W3[1] * rr2 + W3[2] * rr1

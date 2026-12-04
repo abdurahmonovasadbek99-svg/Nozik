@@ -174,16 +174,18 @@ def evaluate_pending(get_klines_fn, tf: str, interval: str, expire_candles: int,
                     continue
                 checked = x[0]
                 n += 1
+                # v8.5: oldingi shamlargacha narx +PUMP_BE_AT_R ga yetgan bo'lsa (TP1 yo'q) — SL breakeven'ga suriladi
+                armed = bool(C.PUMP_BE_AT_R > 0 and not hit1 and mfe >= C.PUMP_BE_AT_R)
                 if risk > 0:                            # MFE/MAE: eng ko'p foyda / eng ko'p qarshi harakat (R)
                     mfe = max(mfe, ((x[2] - entry) if long_ else (entry - x[3])) / risk)
                     mae = max(mae, ((entry - x[3]) if long_ else (x[2] - entry)) / risk)
                 if three:
                     rr3 = abs(tp3 - entry) / abs(entry - sl) if entry != sl else 3.0
                     hit1, status, gross = sim.step3(side, entry, sl, tp1, tp2, tp3, rr1, rr2, rr3,
-                                                    hit1, x[2], x[3])
+                                                    hit1, x[2], x[3], armed)
                 else:
                     hit1, status, gross = sim.step(side, entry, sl, tp1, tp2, rr1, rr2,
-                                                   hit1, x[2], x[3])
+                                                   hit1, x[2], x[3], armed)
                 if status:
                     break
                 if n >= expire_candles:

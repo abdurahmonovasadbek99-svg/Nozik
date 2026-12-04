@@ -28,7 +28,7 @@ _MAJOR_LIST = {
 
 def excluded(sym: str) -> bool:
     """EXCLUDE_SYMBOLS har doim chiqariladi; yirik coinlar INCLUDE_MAJORS=0 bo'lsa chiqariladi.
-    Qiymat jonli o'qiladi (/set INCLUDE_MAJORS off)."""
+    Qiymat jonli o'qiladi (config.py: INCLUDE_MAJORS)."""
     if sym in C.EXCLUDE_SYMBOLS:
         return True
     return (not C.INCLUDE_MAJORS) and sym in _MAJOR_LIST
