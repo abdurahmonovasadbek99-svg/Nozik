@@ -1210,6 +1210,9 @@ def format_alert(a: Alert) -> str:
     ]
     if a.tp3:
         lines.append(f"🏆 TP3 <code>{p(a.tp3)}</code> ({_pct(a, a.tp3)}) · закрытие 40/30/30")
+    if C.PUMP_BE_AT_R > 0:
+        be_px = a.entry + (C.PUMP_BE_AT_R * risk if long_ else -C.PUMP_BE_AT_R * risk)
+        lines.append(f"🔒 При <code>{p(be_px)}</code> (+{C.PUMP_BE_AT_R:g}R) — SL в безубыток <code>{p(a.entry)}</code>")
     lines += ["", mv]
     if bits:
         lines.append("🧭 " + " · ".join(bits))
@@ -1333,13 +1336,17 @@ def backtest(symbol: str, bars: Optional[int] = None, btc_hist: Optional[list] =
             continue
         end = min(len(c1), i + 1 + exp)
         hit1, status, gross = False, None, None
+        bt_risk, bt_mfe, bt_long = abs(a.entry - a.sl), 0.0, a.side == "LONG"
         for j in range(i + 1, end):
+            armed = bool(C.PUMP_BE_AT_R > 0 and not hit1 and bt_mfe >= C.PUMP_BE_AT_R)
+            if bt_risk > 0:
+                bt_mfe = max(bt_mfe, ((c1[j][2] - a.entry) if bt_long else (a.entry - c1[j][3])) / bt_risk)
             if a.tp3:
                 hit1, status, gross = sim.step3(a.side, a.entry, a.sl, a.tp1, a.tp2, a.tp3, 1.0, 2.0,
-                                                a.rr3, int(hit1), c1[j][2], c1[j][3])
+                                                a.rr3, int(hit1), c1[j][2], c1[j][3], armed)
             else:
                 hit1, status, gross = sim.step(a.side, a.entry, a.sl, a.tp1, a.tp2, 1.0, 2.0,
-                                               hit1, c1[j][2], c1[j][3])
+                                               hit1, c1[j][2], c1[j][3], armed)
             if status:
                 break
         if not status:
@@ -1435,7 +1442,7 @@ def format_why(r: dict) -> str:
     lines.append("\nГлавные причины отказа за всё время (минут · первый пример):")
     for d in r["stats"][:6]:
         lines.append(f"• ×{d['n']} — {d['ex']}\n   ({hm(d['ts'])})")
-    lines.append("\nНастройки: /params → «Pump/Dump: фильтры». Каждый фильтр можно ослабить.")
+    lines.append("\nНастройки: config.py (GitHub) → redeploy.")
     return "\n".join(lines)[:3800]
 
 
@@ -1497,7 +1504,7 @@ def format_backtest(r: dict) -> str:
         f"До издержек: {r['gross_R']:+.2f}R | издержки: -{r['cost_R']:.2f}R",
         f"Среднее: {r['avg_R']:+.2f}R | Profit factor: {pf}",
         f"TP3: {bs.get('tp3', 0)} | TP2: {bs.get('tp2', 0)} | TP1+TP2: {bs.get('lock', 0)} | "
-        f"TP1+BE: {bs.get('be', 0)} | SL: {bs.get('sl', 0)} | по сроку: {bs.get('expired', 0)}",
+        f"TP1+BE: {bs.get('be', 0)} | BE(0R): {bs.get('be0', 0)} | SL: {bs.get('sl', 0)} | по сроку: {bs.get('expired', 0)}",
         f"Сильных (с TP3): {r.get('strong', 0)}",
     ]
     if r["active_symbols"]:
@@ -1674,7 +1681,7 @@ async def cmd_pd_stats(update, context):
         f"Среднее: {st['avg_r']:+.2f}R | Profit factor: {pf}\n"
         f"Открытых: {st['pending']}\n\n"
         f"TP3: {bs.get('tp3', 0)} | TP2: {bs.get('tp2', 0)} | TP1+TP2: {bs.get('lock', 0)} | "
-        f"TP1+BE: {bs.get('be', 0)} | SL: {bs.get('sl', 0)} | Истёк срок: {bs.get('expired', 0)}"
+        f"TP1+BE: {bs.get('be', 0)} | BE(0R): {bs.get('be0', 0)} | SL: {bs.get('sl', 0)} | Истёк срок: {bs.get('expired', 0)}"
         + (f" | Затух: {bs.get('stale', 0)}" if bs.get('stale') else "")
         + "\n\nПодробно: /pd_detail"
     )
@@ -1749,11 +1756,12 @@ def _liq_on() -> bool:
 def settings_text() -> str:
     return (
         f"🚀 <b>Pump/Dump</b>: {'вкл' if C.USE_PUMP_DETECTOR else 'выкл'} · "
-        f"скор ≥{C.PUMP_MIN_SCORE} · режим: {current_mode()} · мягкие фильтры: {'да' if C.PUMP_SOFT else 'нет'}\n"
+        f"скор ≥{C.PUMP_MIN_SCORE} · мягкие фильтры: {'да' if C.PUMP_SOFT else 'нет'}\n"
         f"Порог: {C.PUMP_MOVE_5M_PCT:g}%/5м, {C.PUMP_MOVE_15M_PCT:g}%/15м"
         f"{f', ⚡{C.PUMP_MOVE_3M_PCT:g}%/3м' if C.PUMP_MOVE_3M_PCT > 0 else ''} · объём ×{C.PUMP_VOL_X:g} · "
         f"оборот ≥{C.PUMP_MIN_TURNOVER_USDT / 1e6:g}M{'' if C.PUMP_MAX_TURNOVER_USDT >= 1e10 else ' до ' + format(C.PUMP_MAX_TURNOVER_USDT / 1e6, 'g') + 'M'}"
         f"{' · порог по размеру: да' if C.PUMP_SIZE_SCALE else ''}\n"
+        f"Фильтр тренда 1ч: {'жёсткий' if C.PUMP_TREND_HARD else 'мягкий'} · безубыток при +{C.PUMP_BE_AT_R:g}R\n"
         f"Скан {C.PUMP_SCAN_INTERVAL_SECONDS} с · cooldown {C.PUMP_COOLDOWN_SECONDS // 60} мин · "
         f"макс. {C.PUMP_MAX_ALERTS_PER_HOUR}/час · пауза после {C.PUMP_PAUSE_AFTER_SL} SL\n"
         f"Контекст: тейкеры+L/S {'да' if C.PUMP_USE_CTX else 'нет'} · ликвидации "
@@ -1762,76 +1770,6 @@ def settings_text() -> str:
         f"Подсказки SL/TP: {'да' if C.PUMP_TRAIL else 'нет'} · reply: {'да' if C.REPLY_TO_SIGNAL else 'нет'} · "
         f"закреп: {'да' if C.PIN_ACTIVE_SIGNALS else 'нет'}\n"
     )
-
-
-# ------------------------------------------------------------------ v8.1: rejimlar (bir buyruq bilan)
-PRESETS: Dict[str, Dict[str, object]] = {
-    # ko'p signal: filtrlar ballni kamaytiradi, rad etmaydi; tez impuls (3 daq.) yoqilgan
-    "sensitive": {
-        "PUMP_SOFT": True, "PUMP_STRICT": True, "PUMP_MOVE_3M_PCT": 2.0, "PUMP_FAST_VOL_X": 4.0,
-        "PUMP_MOVE_5M_PCT": 2.5, "PUMP_MOVE_15M_PCT": 4.0, "PUMP_VOL_X": 2.5, "PUMP_MIN_SCORE": 55,
-        "PUMP_MIN_ATR_MULT": 1.2, "PUMP_MAX_EXT_PCT": 20.0, "PUMP_MAX_RISK_PCT": 7.0,
-        "PUMP_COOLDOWN_SECONDS": 900, "PUMP_SL_COOLDOWN_SECONDS": 3600, "PUMP_MAX_ALERTS_PER_SCAN": 4,
-        "PUMP_MAX_ALERTS_PER_HOUR": 20, "PUMP_MAX_CANDIDATES": 25, "PUMP_SCAN_INTERVAL_SECONDS": 45,
-        "PUMP_MIN_TURNOVER_USDT": 1000000.0, "PUMP_MAX_SPREAD_PCT": 0.5, "PUMP_RESID_MIN_RATIO": 0.5,
-        "PUMP_PAUSE_AFTER_SL": 4, "PUMP_PAUSE_SECONDS": 1800,
-    },
-    # o'rtacha: ko'proq signal, lekin yuqoriroq ball chegarasi
-    "balanced": {
-        "PUMP_SOFT": True, "PUMP_STRICT": True, "PUMP_MOVE_3M_PCT": 2.5, "PUMP_FAST_VOL_X": 5.0,
-        "PUMP_MOVE_5M_PCT": 3.0, "PUMP_MOVE_15M_PCT": 5.0, "PUMP_VOL_X": 3.0, "PUMP_MIN_SCORE": 62,
-        "PUMP_MIN_ATR_MULT": 1.4, "PUMP_MAX_EXT_PCT": 15.0, "PUMP_MAX_RISK_PCT": 5.0,
-        "PUMP_COOLDOWN_SECONDS": 1200, "PUMP_SL_COOLDOWN_SECONDS": 5400, "PUMP_MAX_ALERTS_PER_SCAN": 3,
-        "PUMP_MAX_ALERTS_PER_HOUR": 12, "PUMP_MAX_CANDIDATES": 20, "PUMP_SCAN_INTERVAL_SECONDS": 60,
-        "PUMP_MIN_TURNOVER_USDT": 2000000.0, "PUMP_MAX_SPREAD_PCT": 0.3, "PUMP_RESID_MIN_RATIO": 0.6,
-        "PUMP_PAUSE_AFTER_SL": 3, "PUMP_PAUSE_SECONDS": 3600,
-    },
-    # eski (v8.0) qat'iy rejim: kam, lekin tanlangan signallar
-    "strict": {
-        "PUMP_SOFT": False, "PUMP_STRICT": True, "PUMP_MOVE_3M_PCT": 0.0, "PUMP_FAST_VOL_X": 4.0,
-        "PUMP_MOVE_5M_PCT": 3.0, "PUMP_MOVE_15M_PCT": 5.0, "PUMP_VOL_X": 3.0, "PUMP_MIN_SCORE": 70,
-        "PUMP_MIN_ATR_MULT": 1.4, "PUMP_MAX_EXT_PCT": 15.0, "PUMP_MAX_RISK_PCT": 5.0,
-        "PUMP_COOLDOWN_SECONDS": 1800, "PUMP_SL_COOLDOWN_SECONDS": 7200, "PUMP_MAX_ALERTS_PER_SCAN": 2,
-        "PUMP_MAX_ALERTS_PER_HOUR": 8, "PUMP_MAX_CANDIDATES": 15, "PUMP_SCAN_INTERVAL_SECONDS": 90,
-        "PUMP_MIN_TURNOVER_USDT": 2000000.0, "PUMP_MAX_SPREAD_PCT": 0.3, "PUMP_RESID_MIN_RATIO": 0.6,
-        "PUMP_PAUSE_AFTER_SL": 3, "PUMP_PAUSE_SECONDS": 3600,
-    },
-}
-_MODE_RU = {"sensitive": "🔥 sensitive — максимум сигналов", "balanced": "⚖️ balanced — баланс",
-            "strict": "🎯 strict — только самые чёткие (как v8.0)"}
-
-
-def current_mode() -> str:
-    """Joriy sozlamalar qaysi rejimga eng yaqin (mos kelgan kalitlar soni bo'yicha)."""
-    best, bn = "custom", 0
-    for name, kv in PRESETS.items():
-        n = sum(1 for k, v in kv.items() if getattr(C, k, None) == v)
-        if n > bn:
-            best, bn = name, n
-    return best if bn >= len(PRESETS["sensitive"]) - 3 else f"custom (≈{best})"
-
-
-async def cmd_pd_mode(update, context):
-    """/pd_mode [sensitive|balanced|strict] — barcha pump/dump chegaralarini bir buyruq bilan o'rnatadi."""
-    if not _is_admin(update):
-        return
-    arg = (context.args[0].lower() if context.args else "")
-    if arg not in PRESETS:
-        lines = [f"Режим сейчас: <b>{current_mode()}</b>", ""]
-        lines += [f"• /pd_mode {k} — {_MODE_RU[k]}" for k in PRESETS]
-        lines += ["", "Режим меняет пороги, скор, лимиты и скан одной командой. Точная подстройка — /params."]
-        await update.message.reply_text("\n".join(lines), parse_mode="HTML")
-        return
-    from engine import runtime_settings as RS
-    bad = []
-    for k, v in PRESETS[arg].items():
-        ok, msg = RS.set_value(k, v, context.application)
-        if not ok:
-            bad.append(f"{k}: {msg}")
-    txt = f"✅ Режим: <b>{_MODE_RU[arg]}</b>\n\n" + settings_text()
-    if bad:
-        txt += "\n⚠️ Не применилось:\n" + "\n".join(bad[:6])
-    await update.message.reply_text(txt, parse_mode="HTML")
 
 
 def register(app):
@@ -1843,9 +1781,8 @@ def register(app):
     app.add_handler(CommandHandler("pd_detail", cmd_pd_detail))
     app.add_handler(CommandHandler("pd_backtest", cmd_pd_backtest))
     app.add_handler(CommandHandler("pd_why", cmd_pd_why))
-    app.add_handler(CommandHandler("pd_mode", cmd_pd_mode))
     if not C.USE_PUMP_DETECTOR:
-        logger.info("Pump detektori hozir o'chirilgan (/params orqali yoqish mumkin)")
+        logger.info("Pump detektori hozir o'chirilgan (config.py da USE_PUMP_DETECTOR)")
     interval = max(30, C.PUMP_SCAN_INTERVAL_SECONDS)
     first = interval - (time.time() % interval) + 5
     app.job_queue.run_repeating(_job_scan, interval=interval, first=first, name="pump_scan")
