@@ -209,6 +209,42 @@ def evaluate_pending(get_klines_fn, tf: str, interval: str, expire_candles: int,
             logger.warning(f"{symbol} [{tf}] baholashda xato: {e}")
             continue
     return closed
+def get_stats_since(seconds_ago: int, tf: Optional[str] = None,
+                    exclude_tf: Optional[str] = None) -> dict:
+    cutoff = int(time.time()) - seconds_ago
+    if tf:
+        tf_sql, tf_args = "AND tf=?", (tf,)
+    elif exclude_tf:
+        tf_sql, tf_args = "AND tf<>?", (exclude_tf,)
+    else:
+        tf_sql, tf_args = "", ()
+    with db.tx() as conn:
+        total_sent = conn.execute(
+            f"SELECT COUNT(*) FROM signals WHERE sent_ts >= ? {tf_sql}", (cutoff, *tf_args)
+        ).fetchone()[0]
+        rows = conn.execute(
+            f"SELECT symbol, result_r FROM signals WHERE status!='open' "
+            f"AND result_r IS NOT NULL AND closed_ts >= ? {tf_sql}", (cutoff, *tf_args)
+        ).fetchall()
+    out = _summary(rows)
+    out["total_sent"] = total_sent
+    return out
 
+def _summary(rows) -> dict:
+    n = len(rows)
+    vals = [r for _, r in rows]
+    wins = sum(1 for r in vals if r > 0)
+    gains = sum(r for r in vals if r > 0)
+    losses = -sum(r for r in vals if r < 0)
+    return {
+        "total_closed": n,
+        "wins": wins,
+        "winrate_pct": round(wins / n * 100, 1) if n else 0,
+        "total_r": round(sum(vals), 2),
+        "avg_r": round(sum(vals) / n, 2) if n else 0,
+        "profit_factor": round(gains / losses, 2) if losses > 0 else None,
+        "best": max(rows, key=lambda x: x[1]) if rows else None,
+        "worst": min(rows, key=lambda x: x[1]) if rows else None,
+    }
 
 # Qolgan funksiyalar (get_stats, breakdown_text, h.k.) o'zgarmaydi, eski fayldan qoladi.
