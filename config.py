@@ -86,7 +86,7 @@ PUMP_TP3_VOL_X = 4.0
 # Cooldown va Limitlar
 PUMP_COOLDOWN_SECONDS = 1800             
 PUMP_MAX_ALERTS_PER_SCAN = 1             
-PUMP_MAX_ALERTS_PER_HOUR = 3             
+PUMP_MAX_ALERTS_PER_HOUR = 5             
 PUMP_SL_COOLDOWN_SECONDS = 7200          
 
 # Qarama-qarshi signal va himoya
