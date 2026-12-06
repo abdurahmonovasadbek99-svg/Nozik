@@ -787,7 +787,8 @@ def scan() -> List[Alert]:
             res = evaluate(sym, c, oi, regime, turn, tk=_TK.get(sym))
             if res["alert"]: res = _full_eval(sym, c, oi, regime, turn, res)
             return sym, res
-        except Exception:
+        except Exception as e:
+            logger.error(f"Skan xatosi {sym}: {type(e).__name__}: {e}")
             return sym, None
 
     with ThreadPoolExecutor(max_workers=max(1, C.PUMP_WORKERS)) as ex:
