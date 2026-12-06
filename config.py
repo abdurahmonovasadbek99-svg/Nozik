@@ -100,7 +100,8 @@ PUMP_TREND_FILTER = True
 PUMP_TREND_HARD = True                   
 PUMP_ALLOW_REVERSAL = False              
 PUMP_REQUIRE_TREND_DATA = True
-PUMP_MIN_PULLBACK = 0.20                 
+PUMP_MIN_PULLBACK = 0.20
+PUMP_BREAKOUT_HOURS = 6                  # 5m diapazon chegarasi (soat) - breakout tekshiruvi uchun                 
 PUMP_MAX_COST_R = 0.08                   
 
 PUMP_MIN_WINDOW_TURNOVER_USDT = 100000   
