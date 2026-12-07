@@ -1334,6 +1334,99 @@ def settings_text() -> str:
     )
 
 
+async def cmd_pd_clear(update, context):
+    """/pd_clear — статистика/история тозалаш. /pd_clear all yes  |  /pd_clear 7 yes (7 кундан эскилар)."""
+    if not _is_admin(update): return
+    args = [a.lower() for a in (context.args or [])]
+    mode = args[0] if args else ""
+    confirmed = len(args) > 1 and args[1] in ("yes", "ha", "ok")
+
+    def _count():
+        with db.tx() as conn:
+            return conn.execute("SELECT COUNT(*) FROM signals WHERE tf=?", (TF,)).fetchone()[0]
+
+    if mode not in ("all",) and not mode.isdigit():
+        n = await asyncio.to_thread(_count)
+        await update.message.reply_text(
+            f"🗑 В базе сигналов: {n}\n\n"
+            "Всё удалить: /pd_clear all yes\n"
+            "Старше N дней (только закрытые): /pd_clear 7 yes")
+        return
+    if not confirmed:
+        await update.message.reply_text(f"⚠️ Подтвердите: /pd_clear {mode} yes")
+        return
+
+    def _do():
+        with db.tx() as conn:
+            if mode == "all":
+                for t in ("signal_msgs", "signal_feat"):
+                    conn.execute(f"DELETE FROM {t} WHERE tf=?", (TF,))
+                conn.execute("DELETE FROM signals WHERE tf=?", (TF,))
+            else:
+                cutoff = int(time.time()) - int(mode) * 86400
+                for t in ("signal_msgs", "signal_feat"):
+                    conn.execute(f"DELETE FROM {t} WHERE tf=? AND sent_ts<?", (TF, cutoff))
+                conn.execute("DELETE FROM signals WHERE tf=? AND sent_ts<? AND status!='open'", (TF, cutoff))
+        if mode == "all":
+            _MEM_SENT.clear()
+        return _count()
+    try:
+        left = await asyncio.to_thread(_do)
+    except Exception as e:
+        await update.message.reply_text(f"❌ Ошибка очистки: {type(e).__name__}: {str(e)[:150]}")
+        return
+    await update.message.reply_text(f"✅ Очищено. Осталось сигналов: {left}")
+
+
+async def _job_cleanup(context):
+    if not C.MSG_CLEANUP: return
+    try: await tg.cleanup(context.bot)
+    except Exception as e: logger.error(f"Chat tozalashda xato: {e}")
+
+
+async def _log_incoming(update, context):
+    """Admin yozgan buyruq/matnlar ham 24 soatdan keyin o'chsin."""
+    try:
+        m = update.effective_message
+        if m and _is_admin(update):
+            await asyncio.to_thread(tg.log_msg, m.chat_id, m.message_id)
+    except Exception:
+        pass
+
+
+async def _del_later(context):
+    chat_id, mid = context.job.data
+    await tg.delete_ids(context.bot, chat_id, [mid])
+
+
+async def cmd_pd_wipe(update, context):
+    """/pd_wipe [N] yes — oxirgi N ta xabarni (botniki va sizniki) chatdan o'chiradi."""
+    if not _is_admin(update): return
+    args = [a.lower() for a in (context.args or [])]
+    n = int(args[0]) if args and args[0].isdigit() else 500
+    n = max(50, min(n, 3000))
+    if "yes" not in args:
+        await update.message.reply_text(
+            f"🧹 Удалю последние ~{n} сообщений в этом чате (ваши и бота).\n"
+            f"Подтвердите: /pd_wipe {n} yes\n"
+            "Сообщения старше 48 ч Telegram удалить не даёт — их очистите вручную: "
+            "меню чата → Очистить историю.")
+        return
+    chat_id = update.effective_chat.id
+    probe = await context.bot.send_message(chat_id=chat_id, text="🧹 Чищу чат...")
+    top = probe.message_id
+    ids = list(range(top, max(0, top - n), -1))
+    await tg.delete_ids(context.bot, chat_id, ids)
+
+    def _drop():
+        with db.tx() as conn:
+            conn.execute("DELETE FROM bot_msgs WHERE chat_id=?", (chat_id,))
+    try: await asyncio.to_thread(_drop)
+    except Exception: pass
+    done = await context.bot.send_message(chat_id=chat_id, text=f"✅ Проверено сообщений: {len(ids)}. Чат очищен.")
+    context.job_queue.run_once(_del_later, 10, data=(chat_id, done.message_id))
+
+
 def register(app):
     from telegram.ext import CommandHandler
     app.add_handler(CommandHandler("pd_scan", cmd_pd_scan))
@@ -1342,6 +1435,12 @@ def register(app):
     app.add_handler(CommandHandler("pd_detail", cmd_pd_detail))
     app.add_handler(CommandHandler("pd_backtest", cmd_pd_backtest))
     app.add_handler(CommandHandler("pd_why", cmd_pd_why))
+    app.add_handler(CommandHandler("pd_clear", cmd_pd_clear))
+    app.add_handler(CommandHandler("pd_wipe", cmd_pd_wipe))
+    from telegram.ext import MessageHandler, filters
+    tg.install_reply_logging()
+    app.add_handler(MessageHandler(filters.ALL, _log_incoming), group=-1)
+    app.job_queue.run_repeating(_job_cleanup, interval=1800, first=120, name="msg_cleanup")
     if not C.USE_PUMP_DETECTOR:
         logger.info("Pump detektori hozir o'chirilgan")
     interval = max(30, C.PUMP_SCAN_INTERVAL_SECONDS)
