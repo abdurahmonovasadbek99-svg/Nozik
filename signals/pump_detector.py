@@ -35,7 +35,7 @@ _HIST: Dict[str, Deque[Tuple[float, float, float]]] = {}
 _MEM_SENT: Dict[Tuple[str, str], float] = {}
 _DATA_LOCK = threading.RLock()
 _TK: Dict[str, dict] = {}
-STATE = {"scans": 0, "first_ts": 0.0, "last_ts": 0.0, "universe": 0,
+STATE = {"rejects": [], "scans": 0, "first_ts": 0.0, "last_ts": 0.0, "universe": 0,
          "candidates": 0, "alerts": 0, "last_error": "", "last_dur": 0.0}
 
 
@@ -706,7 +706,9 @@ def pre_scan(now: float, uni: List[Tuple[str, float, float]], exclude: set) -> L
     if not C.PUMP_PRE: return []
     while _PRE_TIMES and _PRE_TIMES[0] < now - 3600: _PRE_TIMES.popleft()
     room = C.PUMP_PRE_MAX_PER_HOUR - len(_PRE_TIMES)
-    if room <= 0: return []
+    if room <= 0:
+        STATE["rejects"] = [f"лимит {C.PUMP_MAX_ALERTS_PER_HOUR}/час исчерпан"]
+        return []
     found = []
     for sym, price, turn in uni:
         if sym in exclude or now - _PRE_SENT.get(sym, 0.0) < C.PUMP_PRE_COOLDOWN_SEC: continue
@@ -793,14 +795,23 @@ def scan() -> List[Alert]:
 
     with ThreadPoolExecutor(max_workers=max(1, C.PUMP_WORKERS)) as ex:
         results = list(ex.map(one, cands))
+    rej_list: List[str] = []
     for sym, res in results:
         if not res: continue
         a = res["alert"]
-        if not a: continue
-        if _recent(sym, a.side, C.PUMP_COOLDOWN_SECONDS): continue
-        if a.score < C.PUMP_OPP_MIN_SCORE and _recent_opposite(sym, a.side, C.PUMP_OPP_LOCK_SECONDS): continue
-        if _recent_sl(sym, a.side, C.PUMP_SL_COOLDOWN_SECONDS): continue
+        if not a:
+            rej_list.append(f"{sym}: {res.get('reject') or '?'}")
+            continue
+        if _recent(sym, a.side, C.PUMP_COOLDOWN_SECONDS):
+            rej_list.append(f"{sym}: cooldown {C.PUMP_COOLDOWN_SECONDS // 60} мин"); continue
+        if a.score < C.PUMP_OPP_MIN_SCORE and _recent_opposite(sym, a.side, C.PUMP_OPP_LOCK_SECONDS):
+            rej_list.append(f"{sym}: противоположный сигнал недавно"); continue
+        if _recent_sl(sym, a.side, C.PUMP_SL_COOLDOWN_SECONDS):
+            rej_list.append(f"{sym}: недавний SL"); continue
         out.append(a)
+    STATE["rejects"] = rej_list
+    if rej_list:
+        logger.info("Pump scan rejects: " + " | ".join(rej_list))
     STATE["last_dur"] = round(time.time() - now, 1)
     out.sort(key=lambda x: -x.score)
     out = out[:min(C.PUMP_MAX_ALERTS_PER_SCAN, room)]
@@ -1119,6 +1130,8 @@ async def _run(bot) -> int:
     async with _lock:
         alerts = await asyncio.to_thread(scan)
         if alerts and await asyncio.to_thread(_paused):
+            STATE["rejects"] = list(STATE.get("rejects", [])) + [f"пауза после {C.PUMP_PAUSE_AFTER_SL} SL подряд ({len(alerts)} сигнал(ов) подавлено)"]
+            logger.info("Pump paused after consecutive SL: %d alert(s) suppressed", len(alerts))
             alerts = []
         sent = 0
         for a in alerts:
@@ -1201,6 +1214,8 @@ async def cmd_pd_scan(update, context):
         return
     text = (f"📊 Pump/Dump скан: монет в наблюдении {STATE['universe']}, "
             f"кандидатов {STATE['candidates']}, отправлено {sent}.")
+    for r_ in STATE.get("rejects", [])[:10]:
+        text += f"\n❌ {r_}"
     if warm < 5:
         text += ("\n⏳ История цен ещё копится (нужно ~5 мин после запуска; для порога 15м — ~15 мин).")
     if STATE["last_error"]: text += f"\n⚠️ {STATE['last_error']}"
