@@ -194,3 +194,7 @@ PUMP_LS_CROWDED = 0.70
 PUMP_LS_FUEL = 0.40
 PUMP_LIQ_MIN_USD = 25000
 PUMP_LIQ_WINDOW_SEC = 300
+
+# --- Chatni avtomatik tozalash ---
+MSG_CLEANUP = _b("MSG_CLEANUP", "1")          # 1 = yoqilgan
+MSG_TTL_HOURS = _i("MSG_TTL_HOURS", "24")     # signal yopilgandan keyin necha soatdan so'ng o'chiriladi
