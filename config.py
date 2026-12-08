@@ -59,7 +59,7 @@ PUMP_MAX_CANDIDATES = 10
 
 # KECH KIRISHNI TAQIQLASH (Chase Filter)
 PUMP_MOVE_5M_PCT = 2.5                   
-PUMP_MOVE_15M_PCT = 4.0
+PUMP_MOVE_15M_PCT = 3.0
 PUMP_MAX_EXT_PCT = 8.0                   
 PUMP_MAX_RISK_PCT = 4.0                  
 
