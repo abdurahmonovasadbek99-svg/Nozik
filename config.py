@@ -61,10 +61,10 @@ PUMP_MAX_CANDIDATES = 10
 PUMP_MOVE_5M_PCT = 2.5                   
 PUMP_MOVE_15M_PCT = 3.0
 PUMP_MAX_EXT_PCT = 8.0                   
-PUMP_MAX_RISK_PCT = 4.0                  
+PUMP_MAX_RISK_PCT = 3.5                  
 
 # 3. BALL TIZIMI (Qat'iy)
-PUMP_MIN_SCORE = 80                      
+PUMP_MIN_SCORE = 75                     
 PUMP_STRICT = _b("PUMP_STRICT", "1")     
 PUMP_SOFT = False                        
 
@@ -108,7 +108,7 @@ PUMP_MIN_WINDOW_TURNOVER_USDT = 100000
 PUMP_BASE_MINUTES = 240
 PUMP_BASE_TRIM = 0.30
 PUMP_ATR_WINDOW = 120
-PUMP_MIN_ATR_MULT = 1.5                  
+PUMP_MIN_ATR_MULT = 1.3                  
 PUMP_MIN_PRESSURE = 0.20                 
 
 # Context (Taker, L/S, Liq) - Mustaqil harakatni tasdiqlash
@@ -188,8 +188,8 @@ PUMP_FUNDING_EXTREME = 0.10
 PUMP_OB_GOOD = 0.58
 PUMP_OB_BAD = 0.35
 PUMP_MOVE_3M_PCT = 2.0
-PUMP_FAST_VOL_X = 4.0
-PUMP_VOL_X = 2.5
+PUMP_FAST_VOL_X = 3.5
+PUMP_VOL_X = 2.1
 PUMP_LS_CROWDED = 0.70
 PUMP_LS_FUEL = 0.40
 PUMP_LIQ_MIN_USD = 25000
