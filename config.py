@@ -61,7 +61,7 @@ PUMP_MAX_CANDIDATES = 10
 PUMP_MOVE_5M_PCT = 2.5                   
 PUMP_MOVE_15M_PCT = 3.0
 PUMP_MAX_EXT_PCT = 8.0                   
-PUMP_MAX_RISK_PCT = 3.5                  
+PUMP_MAX_RISK_PCT = 5.5                  
 
 # 3. BALL TIZIMI (Qat'iy)
 PUMP_MIN_SCORE = 75                     
