@@ -612,6 +612,19 @@ def _recent(symbol: str, side: str, sec: int) -> bool:
         return _MEM_SENT.get((symbol, side), 0) >= time.time() - sec
 
 
+def _has_open(symbol: str, side: str) -> bool:
+    """Shu coin va yo'nalishda ochiq (yoki limit kutayotgan) sdelka bormi."""
+    try:
+        with db.tx() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM signals WHERE symbol=? AND tf=? AND side=? "
+                "AND status IN ('open','wait') LIMIT 1",
+                (symbol, TF, side)).fetchone()
+        return row is not None
+    except Exception:
+        return False
+
+
 def _recent_opposite(symbol: str, side: str, sec: int) -> bool:
     if sec <= 0: return False
     other = "SHORT" if side == "LONG" else "LONG"
@@ -831,6 +844,8 @@ def scan() -> List[Alert]:
             continue
         if _recent(sym, a.side, C.PUMP_COOLDOWN_SECONDS):
             rej_list.append(f"{sym}: cooldown {C.PUMP_COOLDOWN_SECONDS // 60} мин"); continue
+        if _has_open(sym, a.side):
+            rej_list.append(f"{sym}: уже есть открытая сделка"); continue
         if a.score < C.PUMP_OPP_MIN_SCORE and _recent_opposite(sym, a.side, C.PUMP_OPP_LOCK_SECONDS):
             rej_list.append(f"{sym}: противоположный сигнал недавно"); continue
         if _recent_sl(sym, a.side, C.PUMP_SL_COOLDOWN_SECONDS):
