@@ -82,6 +82,10 @@ PUMP_TP3_ENABLED = _b("PUMP_TP3_ENABLED", "1")
 PUMP_TP3_RR = 3.0                        
 PUMP_TP3_MIN_SCORE = 80  
 PUMP_TP3_VOL_X = 4.0                     
+# v10.1: TP3 dan keyin qoldiq (30%) YOPILMAYDI — "begunok": SL TP2 ga o'tadi va narxdan PUMP_RUN_TRAIL_R (R) orqada suriladi.
+PUMP_RUNNER = True
+PUMP_RUN_TRAIL_R = 1.0
+PUMP_RUN_EXPIRE_CANDLES = 72             # begunok uchun muddat (5m sham): 72 = 6 soat
 
 # Cooldown va Limitlar
 PUMP_COOLDOWN_SECONDS = 1200  
