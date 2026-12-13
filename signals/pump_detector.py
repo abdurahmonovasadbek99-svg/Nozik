@@ -921,7 +921,9 @@ def format_alert(a: Alert) -> str:
         f"✅ TP1 <code>{p(a.tp1)}</code> ({_pct(a, a.tp1)}) · TP2 <code>{p(a.tp2)}</code> ({_pct(a, a.tp2)})",
     ]
     if a.tp3:
-        lines.append(f"🏆 TP3 <code>{p(a.tp3)}</code> ({_pct(a, a.tp3)}) · закрытие 40/30/30")
+        lines.append(f"🏆 TP3 <code>{p(a.tp3)}</code> ({_pct(a, a.tp3)}) · " +
+                     ("40/30 + 30% «бегунок» (после TP3 SL тянем, не закрываем)" if C.PUMP_RUNNER
+                      else "закрытие 40/30/30"))
     if C.PUMP_BE_AT_R > 0:
         be_px = a.entry + (C.PUMP_BE_AT_R * risk if long_ else -C.PUMP_BE_AT_R * risk)
         lines.append(f"🔒 При <code>{p(be_px)}</code> (+{C.PUMP_BE_AT_R:g}R) — SL в безубыток <code>{p(a.entry)}</code>")
@@ -1023,26 +1025,33 @@ def backtest(symbol: str, bars: Optional[int] = None, btc_hist: Optional[list] =
                 i += cool          # jonli botdagidek: signal yuborilgan, cooldown ketadi
                 continue
             start_j = filled_j
-        end = min(len(c1), start_j + exp)
+        run_on = bool(a.tp3 and C.PUMP_RUNNER)
+        end = min(len(c1), start_j + (C.PUMP_RUN_EXPIRE_CANDLES * 5 if run_on else exp))
         hit1, status, gross = False, None, None
         bt_risk, bt_mfe, bt_long = abs(a.entry - a.sl), 0.0, a.side == "LONG"
         stale_min = C.PUMP_STALE_CANDLES * 5
         for j in range(start_j, end):
             armed = bool(C.PUMP_BE_AT_R > 0 and not hit1 and bt_mfe >= C.PUMP_BE_AT_R)
+            prev_mfe = bt_mfe
             if j > start_j and bt_risk > 0:
                 bt_mfe = max(bt_mfe, ((c1[j][2] - a.entry) if bt_long else (a.entry - c1[j][3])) / bt_risk)
             if a.tp3:
                 hit1, status, gross = sim.step3(a.side, a.entry, a.sl, a.tp1, a.tp2, a.tp3, 1.0, 2.0,
-                                                a.rr3, int(hit1), c1[j][2], c1[j][3], armed)
+                                                a.rr3, int(hit1), c1[j][2], c1[j][3], armed,
+                                                run_on, prev_mfe, float(C.PUMP_RUN_TRAIL_R))
             else:
                 hit1, status, gross = sim.step(a.side, a.entry, a.sl, a.tp1, a.tp2, 1.0, 2.0,
                                                hit1, c1[j][2], c1[j][3], armed)
             if status: break
+            if run_on and (j - start_j + 1) >= exp and int(hit1) < 3:
+                status = "expired"
+                gross = sim.expire_gross3(a.side, a.entry, a.sl, 1.0, 2.0, int(hit1), c1[j][4])
+                break
             if C.PUMP_STALE_CANDLES and (j - start_j + 1) >= stale_min and not hit1 and bt_mfe < C.PUMP_STALE_MIN_MFE_R:
                 status, gross = "stale", sim.expire_gross(a.side, a.entry, a.sl, 1.0, False, c1[j][4])
                 break
         if not status:
-            if end - start_j < exp: break
+            if end - start_j < (C.PUMP_RUN_EXPIRE_CANDLES * 5 if run_on else exp): break
             status = "expired"
             gross = (sim.expire_gross3(a.side, a.entry, a.sl, 1.0, 2.0, int(hit1), c1[end - 1][4]) if a.tp3
                      else sim.expire_gross(a.side, a.entry, a.sl, 1.0, hit1, c1[end - 1][4]))
@@ -1172,7 +1181,7 @@ def format_backtest(r: dict) -> str:
         f"Итого (после издержек): {r['total_R']:+.2f}R",
         f"До издержек: {r['gross_R']:+.2f}R | издержки: -{r['cost_R']:.2f}R",
         f"Среднее: {r['avg_R']:+.2f}R | Profit factor: {pf}",
-        f"TP3: {bs.get('tp3', 0)} | TP2: {bs.get('tp2', 0)} | TP1+TP2: {bs.get('lock', 0)} | "
+        f"TP3: {bs.get('tp3', 0)} | TP3+трейл: {bs.get('run', 0)} | TP2: {bs.get('tp2', 0)} | TP1+TP2: {bs.get('lock', 0)} | "
         f"TP1+BE: {bs.get('be', 0)} | BE(0R): {bs.get('be0', 0)} | SL: {bs.get('sl', 0)} | по сроку: {bs.get('expired', 0)} | затух: {bs.get('stale', 0)}",
         f"Limit не исполнился (пропущено): {r.get('missed', 0)}",
         f"Сильных (с TP3): {r.get('strong', 0)}",
@@ -1338,7 +1347,7 @@ async def cmd_pd_stats(update, context):
         f"Итого: {st['total_r']:+.2f}R (до издержек {st['gross_total_r']:+.2f}R)\n"
         f"Среднее: {st['avg_r']:+.2f}R | Profit factor: {pf}\n"
         f"Открытых: {st['pending']}\n\n"
-        f"TP3: {bs.get('tp3', 0)} | TP2: {bs.get('tp2', 0)} | TP1+TP2: {bs.get('lock', 0)} | "
+        f"TP3: {bs.get('tp3', 0)} | TP3+трейл: {bs.get('run', 0)} | TP2: {bs.get('tp2', 0)} | TP1+TP2: {bs.get('lock', 0)} | "
         f"TP1+BE: {bs.get('be', 0)} | BE(0R): {bs.get('be0', 0)} | SL: {bs.get('sl', 0)} | Истёк срок: {bs.get('expired', 0)}"
         + (f" | Затух: {bs.get('stale', 0)}" if bs.get('stale') else "")
         + "\n\nПодробно: /pd_detail"
