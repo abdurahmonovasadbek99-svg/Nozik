@@ -52,10 +52,20 @@ def expire_gross(side: str, entry: float, sl: float, rr1: float,
 W3 = (0.4, 0.3, 0.3)
 
 def step3(side: str, entry: float, sl: float, tp1: float, tp2: float, tp3: float,
-          rr1: float, rr2: float, rr3: float, stage: int, hi: float, lo: float, be_armed: bool = False
+          rr1: float, rr2: float, rr3: float, stage: int, hi: float, lo: float, be_armed: bool = False,
+          runner: bool = False, run_mfe: float = 0.0, trail_r: float = 1.0
           ) -> Tuple[int, Optional[str], Optional[float]]:
-    """Bitta YOPILGAN sham. v10: avval stop (eski bosqich bo'yicha), keyin TP bosqichlari."""
+    """Bitta YOPILGAN sham. v10: avval stop (eski bosqich bo'yicha), keyin TP bosqichlari.
+    v10.1 runner=True: TP3 urilganda yopilmaydi (stage=3), qoldiq 30% trail bilan yuradi:
+    stop = max(TP2, shamdan OLDINGI cho'qqi(R) - trail_r). Yopilsa status 'run'."""
     long_ = side == "LONG"
+    if runner and stage >= 3:
+        risk = abs(entry - sl)
+        stop_r = max(rr2, run_mfe - trail_r)
+        stop = entry + (stop_r * risk if long_ else -stop_r * risk)
+        if (lo <= stop) if long_ else (hi >= stop):
+            return 3, "run", W3[0] * rr1 + W3[1] * rr2 + W3[2] * stop_r
+        return 3, None, None
     stop = (entry if be_armed else sl) if stage == 0 else (entry if stage == 1 else tp1)
     if (lo <= stop) if long_ else (hi >= stop):
         if stage == 0:
@@ -69,6 +79,8 @@ def step3(side: str, entry: float, sl: float, tp1: float, tp2: float, tp3: float
     if stage == 1 and ((hi >= tp2) if long_ else (lo <= tp2)):
         stage = 2
     if stage == 2 and ((hi >= tp3) if long_ else (lo <= tp3)):
+        if runner:
+            return 3, None, None
         return 3, "tp3", W3[0] * rr1 + W3[1] * rr2 + W3[2] * rr3
     return stage, None, None
 
@@ -79,4 +91,6 @@ def expire_gross3(side: str, entry: float, sl: float, rr1: float, rr2: float,
     r_close = ((last_close - entry) if side == "LONG" else (entry - last_close)) / risk
     if stage == 0: return max(r_close, -1.0)
     if stage == 1: return W3[0] * rr1 + (1 - W3[0]) * max(r_close, 0.0)
+    if stage >= 3:
+        return W3[0] * rr1 + W3[1] * rr2 + W3[2] * max(r_close, rr2)
     return W3[0] * rr1 + W3[1] * rr2 + W3[2] * max(r_close, rr1)

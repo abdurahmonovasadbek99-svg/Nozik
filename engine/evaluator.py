@@ -156,6 +156,7 @@ def evaluate_pending(get_klines_fn, tf: str, interval: str, expire_candles: int,
                 n += 1
                 
                 armed = bool(C.PUMP_BE_AT_R > 0 and not hit1 and mfe >= C.PUMP_BE_AT_R)
+                prev_mfe = mfe
                 
                 if risk > 0:
                     mfe = max(mfe, ((x[2] - entry) if long_ else (entry - x[3])) / risk)
@@ -164,14 +165,17 @@ def evaluate_pending(get_klines_fn, tf: str, interval: str, expire_candles: int,
                 if three:
                     rr3 = abs(tp3 - entry) / abs(entry - sl) if entry != sl else 3.0
                     hit1, status, gross = sim.step3(side, entry, sl, tp1, tp2, tp3, rr1, rr2, rr3,
-                                                    hit1, x[2], x[3], armed)
+                                                    hit1, x[2], x[3], armed,
+                                                    bool(C.PUMP_RUNNER), prev_mfe, float(C.PUMP_RUN_TRAIL_R))
                 else:
                     hit1, status, gross = sim.step(side, entry, sl, tp1, tp2, rr1, rr2,
                                                    hit1, x[2], x[3], armed)
                                                    
                 if status: break
                 
-                if n >= expire_candles:
+                exp_n = (C.PUMP_RUN_EXPIRE_CANDLES if (three and C.PUMP_RUNNER and int(hit1) >= 3)
+                         else expire_candles)
+                if n >= exp_n:
                     status = "expired"
                     gross = (sim.expire_gross3(side, entry, sl, rr1, rr2, hit1, x[4]) if three
                              else sim.expire_gross(side, entry, sl, rr1, hit1, x[4]))
@@ -380,7 +384,7 @@ def breakdown_text(tf: str) -> str:
             weak = sum(1 for r in exp if r[5] < 0.5)
             lines.append(f"• Истёк/затух: {len(exp)} · ср. MFE {avg([r[5] for r in exp]):.2f}R · "
                          f"не дошли до +0.5R: {weak}/{len(exp)} · ср. итог {avg([r[4] for r in exp]):+.2f}R")
-        win = [r for r in with_mfe if r[3] in ("tp2", "tp3", "lock", "be")]
+        win = [r for r in with_mfe if r[3] in ("tp2", "tp3", "run", "lock", "be")]
         if win:
             lines.append(f"• Прибыльные: {len(win)} · ср. MFE {avg([r[5] for r in win]):.2f}R "
                          f"vs взято {avg([r[4] for r in win]):+.2f}R")

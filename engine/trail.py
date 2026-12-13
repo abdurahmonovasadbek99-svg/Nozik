@@ -90,6 +90,8 @@ def advise(m: dict, side: str, entry: float, sl: float, tp1: float, tp2: float,
     post = m["post"]
 
     three = tp3 is not None
+    if stage >= 3 and C.PUMP_RUNNER:
+        return _advise_runner(m, side, entry, sl, tp2, key, now)
     stop_now = sl if stage == 0 else (entry if stage == 1 else tp1)
     next_tp = tp1 if stage == 0 else (tp2 if stage == 1 else (tp3 if three else None))
 
@@ -159,6 +161,30 @@ def advise(m: dict, side: str, entry: float, sl: float, tp1: float, tp2: float,
     return "\n".join(lines)
 
 
+def _advise_runner(m: dict, side: str, entry: float, sl: float, tp2: float,
+                   key: Tuple[str, int], now: float) -> Optional[str]:
+    """TP3 dan keyin: begunok SL i narxdan PUMP_RUN_TRAIL_R orqada (min. TP2). Faqat >= 0.5R siljiganda xabar."""
+    risk = abs(entry - sl)
+    if risk <= 0:
+        return None
+    d = 1 if side == "LONG" else -1
+    st = _STATE.get(key, {"ts": 0.0, "label": None, "sl": None, "n": 0})
+    if now - st.get("run_ts", 0.0) < 300 or st.get("run_n", 0) >= 12:
+        return None
+    r2 = (tp2 - entry) * d / risk
+    peak_r = max(0.0, (m["peak"] - entry) * d / risk)
+    stop_r = max(r2, peak_r - C.PUMP_RUN_TRAIL_R)
+    if stop_r - st.get("run_sl_r", r2) < 0.5:
+        return None
+    new_sl = entry + d * stop_r * risk
+    st["run_ts"], st["run_sl_r"], st["run_n"] = now, stop_r, st.get("run_n", 0) + 1
+    _STATE[key] = st
+    return "\n".join([
+        f"🚀 Бегунок (остаток ~30%) · {m['r_now']:+.1f}R · цена {_px(m['price'])}",
+        f"🛑 SL → <code>{_px(new_sl)}</code> ({stop_r:+.1f}R)",
+        "💡 Не закрываем, SL тянем за ценой"])
+
+
 def check_open(get_klines_fn, tf: str, interval: str = "5") -> List[dict]:
     """Ochiq signallar bo'yicha maslahatlar: [{symbol, tf, sent_ts, text}]. Sinxron (to_thread bilan chaqiring)."""
     if not C.PUMP_TRAIL:
@@ -179,7 +205,7 @@ def check_open(get_klines_fn, tf: str, interval: str = "5") -> List[dict]:
         try:
             if not sent_ts:
                 continue
-            c = get_klines_fn(symbol, interval, 60)
+            c = get_klines_fn(symbol, interval, 120)
             if not c:
                 continue
             c = c[:-1]                                    # faqat yopilgan shamlar

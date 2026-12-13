@@ -18,6 +18,7 @@ MESSAGE_LIMIT = 4096
 
 RESULT_TEXT = {
     "tp3": "🏆 TP3 достигнут (сильный импульс)",
+    "run": "🚀 TP3 взят, остаток закрыт по трейлингу",
     "lock": "✅✅ TP1+TP2 взяты, остаток закрыт по TP1",
     "tp2": "✅✅ TP2 достигнут",
     "be": "✅ TP1 взят, остаток закрыт в безубытке",
@@ -263,6 +264,10 @@ def progress_text(ev: dict, label: str) -> str:
         return f"🎯 TP1 · {sym} {side}\nЗакройте ~{part}, SL → вход ({ev['entry']:.6g})"
     if not three:
         return f"🎯🎯 TP2 · {sym} {side}\nПозиция закрыта полностью"
+    if st >= 3:
+        import config as C
+        return (f"🏆 TP3 · {sym} {side}\nОстаток ~30% НЕ закрываем: SL → TP2 ({ev['tp2']:.6g}), "
+                f"дальше тянем за ценой (~{C.PUMP_RUN_TRAIL_R:g}R от пика). Новые SL придут ответом")
     return (f"🎯🎯 TP2 · {sym} {side}\nЗакройте ~30%, SL → TP1 ({ev['tp1']:.6g}), "
             f"остаток к TP3 ({ev['tp3']:.6g})")
 
