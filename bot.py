@@ -1,5 +1,5 @@
 """
-Nozik Bot v8 (Pump/Dump) - Asosiy Telegram interfeysi.
+Nozik Bot v10 (Pump/Dump) - Asosiy Telegram interfeysi.
 Signal mantig'i signals/pump_detector.py da, bu fayl faqat Telegram bilan muloqot qatlami.
 """
 import asyncio
@@ -57,7 +57,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
     await update.message.reply_text(
-        "🤖 <b>Nozik</b> · v8.5\n"
+        "🤖 <b>Nozik</b> · v10.0\n"
         "Pump/Dump детектор\n\n"
         "🔍 /pd_scan — проверить рынок\n"
         "🎯 /pd_check SYMBOL — разбор монеты\n"
@@ -242,7 +242,7 @@ def main():
         days=(WEEKLY_REPORT_WEEKDAY,),
     )
 
-    logger.info("Nozik Bot v8.5 (Pump/Dump) ishga tushdi.")
+    logger.info("Nozik Bot v10.0 (Pump/Dump) ishga tushdi.")
     app.run_polling(drop_pending_updates=True)
 
 

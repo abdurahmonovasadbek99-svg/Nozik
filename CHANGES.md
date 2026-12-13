@@ -1,3 +1,33 @@
+# v10.0 (2026-12-13)
+
+**Standart kirish: `market`** — pump/dump aniqlangan zahoti hozirgi narxda (limit kutilmaydi), skan 30 s. LIMIT-pullback rejimi saqlangan: `PUMP_ENTRY_MODE = "pullback"`.
+Market rejimida SL = cho'qqidan `PUMP_SL_IMP_FRAC_MKT` (55%) impuls + ATR.
+
+**Sabab (v9.1, 18 yopilgan savdo):** winrate 27.8%, PF 0.61; barcha savdolar "90+" ball guruhida (ball ajratmaydi);
+10 ta "затух/истёк" (o'rtacha MFE 0.22R) — kirish impuls cho'qqisida, ya'ni kech. Tarix: filtr qo'shilgan sari natija yomonlashgan.
+
+**Tuzatilgan xatolar**
+- `engine/sim.py`: bir shamda stop ham, TP ham bo'lsa avval STOP hisoblanadi (oldin TP1 birinchi edi — natija optimistik chiqardi).
+- `engine/evaluator.py`: breakeven "narx kirish darajasiga tegsa" yoqilib qolardi (`touched_entry`) — endi faqat MFE >= `PUMP_BE_AT_R` bo'lganda.
+- `PUMP_MAX_COST_R=0.08` + `PUMP_MAX_RISK_PCT=4` yashirin ravishda risk 3.1–4.0% oynasidan tashqari hamma signalni rad etardi (shu "signal kam" sababi).
+
+**Yangi**
+- **Faqat shitcoinlar:** `INCLUDE_MAJORS=0` (BTC, ETH, SOL, XRP, DOGE... va oltin tokenlari chiqarilgan).
+- **TradFi chiqarildi** (NVDL, TSLA, XAU... — `engine/bybit.py` ro'yxati; `config.EXCLUDE_TRADFI`, `TRADFI_EXTRA`, `EXCLUDE_SYMBOLS=["NVDLUSDT"]`).
+- **LIMIT (pullback) kirish:** `PUMP_ENTRY_MODE="pullback"`. Kirish = cho'qqidan `PUMP_PB_FRAC` (30%) impuls orqaga qaytganda. Signal `wait` holatida,
+  `PUMP_PB_WAIT_MIN` (15) daqiqada limitga tushmasa yoki limitga tushmay TP1 ga ketib qolsa — `missed` (statistikaga kirmaydi). Fill/bekor xabari signalga reply bo'lib keladi.
+- **SL tuzilmasi:** cho'qqidan `PUMP_SL_IMP_FRAC` (80%) impuls + `PUMP_SL_ATR`×ATR; minimal risk `PUMP_MIN_RISK_PCT` (1.8%) — xarajat R ni yemaydi.
+- **Yangi ball:** 20 dan boshlanadi, to'yinmaydi; kuchli harakat/hajm ball qo'shishi cheklangan, "kech/qizib ketgan" jarimalanadi. `PUMP_MIN_SCORE=62` (BOSHLANG'ICH, kalibrlanmagan — `/features` bilan o'lchang).
+  Birinchi o'tishda (5m/1h/stakan hali yo'q) chegara `PUMP_PRE_SCORE_SLACK` (30) ga past.
+
+**Filtrlar yengillashtirildi (ko'proq signal):** oborot >=2M, 5m 2.0%, 3m 1.8%, 15m 3.0%, hajm tez impuls x3.5, ext<=10%, risk<=6%, cost<=0.14R, ATR x1.2,
+1h trend endi qat'iy rad emas (jarima), "davomi yo'q"/vertikal-pump jarimasi pullback rejimda yo'q, "faqat Bybit" rad emas (jarima),
+`PUMP_REQUIRE_TREND_DATA=False`. Limitlar: skanda 3, soatiga 12, cooldown 20 daq, SL cooldown 1 soat, skan 45 s, nomzod 25.
+
+**Sinov:** sintetik shamlar bilan (detektor, limit fill/missed/SL, evaluator, backtest, TradFi). Jonli Bybit/Telegramda SINALMAGAN.
+Winrate kafolat emas: 50+ savdodan keyin `/pd_stats`, `/pd_detail`, `/features` ga qarang; `/pd_backtest` bilan `PUMP_PB_FRAC` ni tanlang.
+Eski statistika boshqa mantiqda — toza boshlash uchun `/pd_clear all yes`.
+
 # v8.5 (2026-12-04)
 
 **Sabab (110 yopilgan savdo, /pd_stats + /pd_detail):** win rate 50%, PF 1.02, +0.98R (xarajatgacha +7.72R, xarajat 6.74R).

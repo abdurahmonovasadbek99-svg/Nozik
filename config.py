@@ -1,5 +1,5 @@
 """
-Nozik Bot v9.1 (Sniper Edition) - Configuration
+Nozik Bot v10.0 (Pullback Edition) - Configuration
 Barcha maxfiy kalitlar Render.com Environment Variables orqali beriladi.
 BTC filtri o'chirilgan, vaqt cheklovi yo'q.
 """
@@ -47,68 +47,68 @@ PUMP_RESID_MIN_RATIO = 0.0
 PUMP_BTC_PENALTY = 0
 
 # 2. SIFAT VA KIRISH
-INCLUDE_MAJORS = _b("INCLUDE_MAJORS", "1")
-EXCLUDE_SYMBOLS = []
+INCLUDE_MAJORS = _b("INCLUDE_MAJORS", "0")   # v10: faqat shitcoinlar (BTC/ETH/SOL... chiqarilgan)
+EXCLUDE_SYMBOLS = ["NVDLUSDT"]  
 USE_PUMP_DETECTOR = _b("USE_PUMP_DETECTOR", "1")
 
-PUMP_SCAN_INTERVAL_SECONDS = 60          
-PUMP_MIN_TURNOVER_USDT = 3000000         
+PUMP_SCAN_INTERVAL_SECONDS = 30  
+PUMP_MIN_TURNOVER_USDT = 2000000  
 PUMP_MAX_TURNOVER_USDT = 100000000000
 PUMP_SIZE_SCALE = _b("PUMP_SIZE_SCALE", "1") # <--- SHU QATOR QO'SHILDI
-PUMP_MAX_CANDIDATES = 10                 
+PUMP_MAX_CANDIDATES = 25  
 
 # KECH KIRISHNI TAQIQLASH (Chase Filter)
-PUMP_MOVE_5M_PCT = 2.5                   
-PUMP_MOVE_15M_PCT = 3.0
-PUMP_MAX_EXT_PCT = 8.0                   
-PUMP_MAX_RISK_PCT = 5.5                  
+PUMP_MOVE_5M_PCT = 2.0  
+PUMP_MOVE_15M_PCT = 3.0  
+PUMP_MAX_EXT_PCT = 10.0  
+PUMP_MAX_RISK_PCT = 6.0  
 
 # 3. BALL TIZIMI (Qat'iy)
-PUMP_MIN_SCORE = 75                     
+PUMP_MIN_SCORE = 62  
 PUMP_STRICT = _b("PUMP_STRICT", "1")     
-PUMP_SOFT = False                        
+PUMP_SOFT = True  
 
 # 4. TEZ CHIQISH (Stale Exit) - 15 daqiqada foyda bermasa yopamiz
-PUMP_STALE_CANDLES = 3                   
-PUMP_STALE_MIN_MFE_R = 0.3               
+PUMP_STALE_CANDLES = 4  
+PUMP_STALE_MIN_MFE_R = 0.25  
 
 # 5. TP / SL / XARAJATLAR
 PUMP_EXPIRE_CANDLES = 12                 
 PUMP_BE_AT_R = 0.8                       
-PUMP_SL_ATR = 1.2                        
+PUMP_SL_ATR = 0.8  
 
 # Kuchli impuls uchun TP3
 PUMP_TP3_ENABLED = _b("PUMP_TP3_ENABLED", "1")
 PUMP_TP3_RR = 3.0                        
-PUMP_TP3_MIN_SCORE = 85                  
+PUMP_TP3_MIN_SCORE = 80  
 PUMP_TP3_VOL_X = 4.0                     
 
 # Cooldown va Limitlar
-PUMP_COOLDOWN_SECONDS = 1800             
-PUMP_MAX_ALERTS_PER_SCAN = 1             
-PUMP_MAX_ALERTS_PER_HOUR = 5             
-PUMP_SL_COOLDOWN_SECONDS = 7200          
+PUMP_COOLDOWN_SECONDS = 1200  
+PUMP_MAX_ALERTS_PER_SCAN = 3  
+PUMP_MAX_ALERTS_PER_HOUR = 12  
+PUMP_SL_COOLDOWN_SECONDS = 3600  
 
 # Qarama-qarshi signal va himoya
-PUMP_OPP_LOCK_SECONDS = 7200             
-PUMP_OPP_MIN_SCORE = 90                  
+PUMP_OPP_LOCK_SECONDS = 3600  
+PUMP_OPP_MIN_SCORE = 80  
 PUMP_COUNTER15_FRAC = 0.6                
 PUMP_VERT_PENALTY = 10                   
 
 # Texnik filtrlari
 PUMP_TREND_FILTER = True
-PUMP_TREND_HARD = True                   
+PUMP_TREND_HARD = False  
 PUMP_ALLOW_REVERSAL = False              
-PUMP_REQUIRE_TREND_DATA = True
-PUMP_MIN_PULLBACK = 0.20
+PUMP_REQUIRE_TREND_DATA = False  
+PUMP_MIN_PULLBACK = 0.0  
 PUMP_BREAKOUT_HOURS = 6                  # 5m diapazon chegarasi (soat) - breakout tekshiruvi uchun                 
-PUMP_MAX_COST_R = 0.08                   
+PUMP_MAX_COST_R = 0.14  
 
 PUMP_MIN_WINDOW_TURNOVER_USDT = 100000   
 PUMP_BASE_MINUTES = 240
 PUMP_BASE_TRIM = 0.30
 PUMP_ATR_WINDOW = 120
-PUMP_MIN_ATR_MULT = 1.3                  
+PUMP_MIN_ATR_MULT = 1.2  
 PUMP_MIN_PRESSURE = 0.20                 
 
 # Context (Taker, L/S, Liq) - Mustaqil harakatni tasdiqlash
@@ -123,6 +123,27 @@ PUMP_USE_ORDERBOOK = True
 # Trail
 PUMP_TRAIL = True
 PUMP_TRAIL_MIN_R = 0.5
+
+# =====================================================================
+# v10.0: TradFi, LIMIT (pullback) kirish, SL tuzilmasi
+# =====================================================================
+# TradFi (aksiya/ETF/indeks/metall) perpetual'lari signaldan chiqariladi. Qo'shimcha nomlar: TRADFI_EXTRA = ["TSLAUSDT"]
+EXCLUDE_TRADFI = True
+TRADFI_EXTRA = []
+
+# Kirish: "market" = pump/dump aniqlangan zahoti hozirgi narxda (standart); "pullback" = impuls cho'qqisidan PUMP_PB_FRAC*impuls orqaga qaytishda LIMIT; "market" = eski (hozirgi narx).
+# Narx PUMP_PB_WAIT_MIN daqiqada limitga tushmasa yoki limitga tushmay TP1 ga ketib qolsa signal 'missed' (statistikaga kirmaydi).
+PUMP_ENTRY_MODE = "market"
+PUMP_PB_FRAC = 0.30
+PUMP_PB_WAIT_MIN = 15
+# SL: cho'qqidan PUMP_SL_IMP_FRAC*impuls pastda (dump uchun yuqorida) + PUMP_SL_ATR*ATR. Minimal risk (xarajat R ga yeb qo'ymasin).
+PUMP_SL_IMP_FRAC = 0.80          # pullback rejimi uchun
+PUMP_SL_IMP_FRAC_MKT = 0.55      # market rejimi uchun (kirish cho'qqiga yaqin — SL yaqinroq)
+# Birinchi o'tishda (qo'shimcha ma'lumotsiz) ball chegarasi shuncha past; to'liq chegara boyitilgan o'tishda
+PUMP_PRE_SCORE_SLACK = 30
+# /pd_backtest: tarixda OI/stakan/taker yo'qligi uchun ball chegarasi shuncha past
+PUMP_BT_SCORE_SLACK = 15
+PUMP_MIN_RISK_PCT = 1.8
 
 # =====================================================================
 # Tizim sozlamalari
@@ -147,8 +168,8 @@ USE_WEBAPP = _b("USE_WEBAPP", "1") and WEBAPP_URL.startswith("https://")
 PUMP_NEWCOIN_ALLOW = _b("PUMP_NEWCOIN_ALLOW", "1")
 PUMP_NEWCOIN_PENALTY = _f("PUMP_NEWCOIN_PENALTY", "8")
 PUMP_LINE_BUFFER = _f("PUMP_LINE_BUFFER", "0.01")
-PUMP_TREND_AGAINST_PENALTY = _f("PUMP_TREND_AGAINST_PENALTY", "25")
-PUMP_TREND_BROKEN_PENALTY = _f("PUMP_TREND_BROKEN_PENALTY", "12")
+PUMP_TREND_AGAINST_PENALTY = 14.0
+PUMP_TREND_BROKEN_PENALTY = 6.0
 
 REPLY_TO_SIGNAL = _b("REPLY_TO_SIGNAL", "1")
 PIN_ACTIVE_SIGNALS = _b("PIN_ACTIVE_SIGNALS", "0")
@@ -173,7 +194,7 @@ XEX_EXCHANGES = "binance,okx,bitget,gate"
 XEX_REFRESH_SECONDS = _i("XEX_REFRESH_SECONDS", "60")
 XEX_BONUS = _i("XEX_BONUS", "6")
 XEX_PENALTY = _i("XEX_PENALTY", "8")
-XEX_REJECT_ONLY_BYBIT = _b("XEX_REJECT_ONLY_BYBIT", "1")
+XEX_REJECT_ONLY_BYBIT = False
 
 PUMP_WORKERS = _i("PUMP_WORKERS", "4")
 PUMP_BACKTEST_BARS = _i("PUMP_BACKTEST_BARS", "2880")
@@ -187,9 +208,9 @@ PUMP_MAX_WICK_FRAC = 0.60
 PUMP_FUNDING_EXTREME = 0.10
 PUMP_OB_GOOD = 0.58
 PUMP_OB_BAD = 0.35
-PUMP_MOVE_3M_PCT = 2.0
-PUMP_FAST_VOL_X = 3.5
-PUMP_VOL_X = 2.1
+PUMP_MOVE_3M_PCT = 1.8  
+PUMP_FAST_VOL_X = 3.5  
+PUMP_VOL_X = 2.5
 PUMP_LS_CROWDED = 0.70
 PUMP_LS_FUEL = 0.40
 PUMP_LIQ_MIN_USD = 25000

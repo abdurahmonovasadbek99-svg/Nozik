@@ -1,4 +1,6 @@
-# Nozik Bot v8.5 (Pump/Dump)
+# Nozik Bot v10.0 (Pump/Dump · Pullback Edition)
+
+> v10.0: TradFi chiqarildi, LIMIT (pullback) kirish, konservativ simulyatsiya, yangi ball, yengillashgan filtrlar. Batafsil: `CHANGES.md` (v10.0). Quyidagi bo'limlar eski versiyalarga tegishli, joriy qiymatlar `config.py` da.
 
 Bybit USDT-perpetual bozoridagi keskin **pump / dump** harakatlarini aniqlab, Telegram orqali signal
 (Kirish / SL / TP1 / TP2) yuboruvchi bot. v8.0 da AMD strategiyasi (15m/1h/4h/1d skanerlari) to'liq olib tashlangan.
