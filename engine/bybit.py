@@ -22,14 +22,31 @@ Candle = Tuple[int, float, float, float, float, float]
 _MAJOR_LIST = {
     "BTCUSDT", "ETHUSDT", "BNBUSDT", "SOLUSDT", "XRPUSDT", "DOGEUSDT",
     "ADAUSDT", "TRXUSDT", "LINKUSDT", "AVAXUSDT", "TONUSDT", "LTCUSDT",
-    "DOTUSDT", "BCHUSDT", "SUIUSDT",
+    "DOTUSDT", "BCHUSDT", "SUIUSDT", "XAUTUSDT", "PAXGUSDT",
 }
 
 
+# TradFi (aksiya / ETF / indeks / metall) perpetual'lari: kripto pump/dump emas, yupqa likvidlik va
+# AQSh bozor soatlariga bog'liq. Ro'yxat config.py: TRADFI_EXTRA orqali kengaytiriladi.
+_TRADFI_BASES = {
+    "NVDL", "NVDA", "NVDS", "TSLA", "TSLL", "TSLS", "AAPL", "MSFT", "GOOGL", "GOOG", "AMZN", "NFLX",
+    "AMD", "INTC", "PLTR", "SPY", "QQQ", "IWM", "DIA", "TQQQ", "SQQQ", "SOXL", "SOXS", "SPXL", "SPXS",
+    "TLT", "GLD", "SLV", "USO", "UNG", "XAU", "XAG", "XPT", "XPD", "XCU", "WTI", "BRENT", "NATGAS",
+}
+
+
+def is_tradfi(sym: str) -> bool:
+    base = sym[:-4] if sym.endswith("USDT") else sym
+    extra = {str(x).upper() for x in getattr(C, "TRADFI_EXTRA", [])}
+    return base.upper() in _TRADFI_BASES or base.upper() in extra
+
+
 def excluded(sym: str) -> bool:
-    """EXCLUDE_SYMBOLS har doim chiqariladi; yirik coinlar INCLUDE_MAJORS=0 bo'lsa chiqariladi.
-    Qiymat jonli o'qiladi (config.py: INCLUDE_MAJORS)."""
+    """EXCLUDE_SYMBOLS har doim chiqariladi; TradFi (EXCLUDE_TRADFI=True bo'lsa) chiqariladi;
+    yirik coinlar INCLUDE_MAJORS=0 bo'lsa chiqariladi. Qiymatlar jonli o'qiladi (config.py)."""
     if sym in C.EXCLUDE_SYMBOLS:
+        return True
+    if getattr(C, "EXCLUDE_TRADFI", True) and is_tradfi(sym):
         return True
     return (not C.INCLUDE_MAJORS) and sym in _MAJOR_LIST
 

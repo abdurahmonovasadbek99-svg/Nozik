@@ -24,21 +24,19 @@ def cost_r(entry: float, sl: float, fee_pct: float, slip_pct: float) -> float:
 def step(side: str, entry: float, sl: float, tp1: float, tp2: float,
          rr1: float, rr2: float, hit1: bool, hi: float, lo: float, be_armed: bool = False
          ) -> Tuple[bool, Optional[str], Optional[float]]:
-    """Bitta YOPILGAN sham. Xato tuzatildi: Avval TP1 tekshiriladi, keyin SL."""
+    """Bitta YOPILGAN sham. v10: KONSERVATIV tartib — bir shamda stop ham, TP ham bo'lsa
+    avval STOP hisoblanadi (eski kod avval TP1 ni hisoblab, natijani chiroyli ko'rsatardi)."""
     long_ = side == "LONG"
-    
-    if not hit1 and ((hi >= tp1) if long_ else (lo <= tp1)):
-        hit1 = True
-
     stop = entry if (hit1 or be_armed) else sl
     if (lo <= stop) if long_ else (hi >= stop):
         if hit1:
             return hit1, "be", 0.5 * rr1
         return hit1, ("be0" if be_armed else "sl"), (0.0 if be_armed else -1.0)
-        
+
+    if not hit1 and ((hi >= tp1) if long_ else (lo <= tp1)):
+        hit1 = True
     if hit1 and ((hi >= tp2) if long_ else (lo <= tp2)):
         return True, "tp2", 0.5 * rr1 + 0.5 * rr2
-        
     return hit1, None, None
 
 def expire_gross(side: str, entry: float, sl: float, rr1: float,
@@ -56,16 +54,8 @@ W3 = (0.4, 0.3, 0.3)
 def step3(side: str, entry: float, sl: float, tp1: float, tp2: float, tp3: float,
           rr1: float, rr2: float, rr3: float, stage: int, hi: float, lo: float, be_armed: bool = False
           ) -> Tuple[int, Optional[str], Optional[float]]:
-    """Bitta YOPILGAN sham. (Xatolar tuzatildi)"""
+    """Bitta YOPILGAN sham. v10: avval stop (eski bosqich bo'yicha), keyin TP bosqichlari."""
     long_ = side == "LONG"
-    
-    if stage == 0 and ((hi >= tp1) if long_ else (lo <= tp1)):
-        stage = 1
-    if stage == 1 and ((hi >= tp2) if long_ else (lo <= tp2)):
-        stage = 2
-    if stage == 2 and ((hi >= tp3) if long_ else (lo <= tp3)):
-        return 3, "tp3", W3[0] * rr1 + W3[1] * rr2 + W3[2] * rr3
-
     stop = (entry if be_armed else sl) if stage == 0 else (entry if stage == 1 else tp1)
     if (lo <= stop) if long_ else (hi >= stop):
         if stage == 0:
@@ -73,7 +63,13 @@ def step3(side: str, entry: float, sl: float, tp1: float, tp2: float, tp3: float
         if stage == 1:
             return 1, "be", W3[0] * rr1
         return 2, "lock", W3[0] * rr1 + W3[1] * rr2 + W3[2] * rr1
-        
+
+    if stage == 0 and ((hi >= tp1) if long_ else (lo <= tp1)):
+        stage = 1
+    if stage == 1 and ((hi >= tp2) if long_ else (lo <= tp2)):
+        stage = 2
+    if stage == 2 and ((hi >= tp3) if long_ else (lo <= tp3)):
+        return 3, "tp3", W3[0] * rr1 + W3[1] * rr2 + W3[2] * rr3
     return stage, None, None
 
 def expire_gross3(side: str, entry: float, sl: float, rr1: float, rr2: float,

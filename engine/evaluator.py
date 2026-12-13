@@ -77,12 +77,13 @@ def _init():
 
 def record_signal(sig, sent_ts=None) -> int:
     sent_ts = int(sent_ts) if sent_ts else int(time.time())
+    status = "wait" if getattr(sig, "limit", False) else "open"
     with db.tx() as conn:
         conn.execute(
             "INSERT INTO signals (symbol, tf, side, score, entry, sl, tp1, tp2, rr1, rr2, "
-            "sent_ts, checked_ts, tp3) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "sent_ts, checked_ts, tp3, status) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (sig.symbol, sig.tf, sig.side, sig.score, sig.entry, sig.sl, sig.tp1, sig.tp2,
-             sig.rr1, sig.rr2, sent_ts, sig.ts, getattr(sig, "tp3", None)),
+             sig.rr1, sig.rr2, sent_ts, sig.ts, getattr(sig, "tp3", None), status),
         )
     return sent_ts
 
@@ -148,16 +149,13 @@ def evaluate_pending(get_klines_fn, tf: str, interval: str, expire_candles: int,
             mfe = float(mfe or 0.0)
             mae = float(mae or 0.0)
 
-            touched_entry = False 
-            if mfe >= C.PUMP_BE_AT_R and not hit1:
-                touched_entry = True
 
             for x in c:
                 if x[0] <= checked: continue
                 checked = x[0]
                 n += 1
                 
-                armed = bool(C.PUMP_BE_AT_R > 0 and not hit1 and (mfe >= C.PUMP_BE_AT_R or touched_entry))
+                armed = bool(C.PUMP_BE_AT_R > 0 and not hit1 and mfe >= C.PUMP_BE_AT_R)
                 
                 if risk > 0:
                     mfe = max(mfe, ((x[2] - entry) if long_ else (entry - x[3])) / risk)
@@ -171,9 +169,6 @@ def evaluate_pending(get_klines_fn, tf: str, interval: str, expire_candles: int,
                     hit1, status, gross = sim.step(side, entry, sl, tp1, tp2, rr1, rr2,
                                                    hit1, x[2], x[3], armed)
                                                    
-                if not hit1 and ((x[3] <= entry) if long_ else (x[2] >= entry)):
-                    touched_entry = True
-
                 if status: break
                 
                 if n >= expire_candles:
@@ -211,6 +206,70 @@ def evaluate_pending(get_klines_fn, tf: str, interval: str, expire_candles: int,
     return closed
 
 
+def _close_row(row_id: int, status: str, gross: Optional[float], net: Optional[float],
+               n: int = 0, checked: int = 0, mfe: float = 0.0, mae: float = 0.0) -> None:
+    with db.tx() as conn:
+        conn.execute(
+            "UPDATE signals SET checked_ts=?, candles_n=?, status=?, gross_r=?, result_r=?, "
+            "closed_ts=?, mfe_r=?, mae_r=? WHERE id=?",
+            (checked, n, status, gross, net, int(time.time()), mfe, mae, row_id))
+
+
+def evaluate_waiting(get_klines_fn, tf: str, max_wait_min: int) -> dict:
+    """v10: LIMIT (pullback) kirishli signallar ('wait'). 1m shamlar bilan tekshiriladi.
+    - narx limitga tushsa -> 'open' (keyin oddiy evaluate_pending kuzatadi);
+      shu shamning o'zida SL ham urilsa -> darhol 'sl' (konservativ);
+    - limitga tushmasdan TP1 darajasiga ketib qolsa yoki vaqt tugasa -> 'missed' (statistikaga kirmaydi).
+    Qaytaradi: {"filled": [...], "missed": [...], "closed": [...]}"""
+    out = {"filled": [], "missed": [], "closed": []}
+    with db.tx() as conn:
+        rows = conn.execute(
+            "SELECT id, symbol, side, entry, sl, tp1, sent_ts FROM signals "
+            "WHERE status='wait' AND tf=?", (tf,)).fetchall()
+    now_ms = int(time.time() * 1000)
+    for row_id, symbol, side, entry, sl, tp1, sent_ts in rows:
+        try:
+            long_ = side == "LONG"
+            start_ms = (int(sent_ts) * 1000 // 60000 + 1) * 60000
+            deadline_ms = int(sent_ts) * 1000 + max_wait_min * 60000
+            c = get_klines_fn(symbol, "1", 120)
+            if not c: continue
+            c = c[:-1]
+            info = {"symbol": symbol, "tf": tf, "side": side, "sent_ts": sent_ts, "entry": entry}
+            done = False
+            for x in c:
+                if x[0] < start_ms: continue
+                if x[0] >= deadline_ms: break
+                filled = (x[3] <= entry) if long_ else (x[2] >= entry)
+                ran = (x[2] >= tp1) if long_ else (x[3] <= tp1)
+                if filled:
+                    stopped = (x[3] <= sl) if long_ else (x[2] >= sl)
+                    s5 = int(x[0] // 300000 * 300000)
+                    if stopped:
+                        net = -1.0 - sim.cost_r(entry, sl, C.FEE_PCT, C.SLIPPAGE_PCT)
+                        _close_row(row_id, "sl", -1.0, net, 1, s5, 0.0, 1.0)
+                        out["closed"].append({**info, "status": "sl", "gross_r": -1.0,
+                                              "result_r": net, "mfe_r": 0.0, "mae_r": 1.0})
+                    else:
+                        with db.tx() as conn:
+                            conn.execute("UPDATE signals SET status='open', checked_ts=?, candles_n=0 "
+                                         "WHERE id=? AND status='wait'", (s5, row_id))
+                        out["filled"].append(info)
+                    done = True
+                    break
+                if ran:
+                    _close_row(row_id, "missed", None, None, 0, int(x[0]))
+                    out["missed"].append({**info, "why": "ran"})
+                    done = True
+                    break
+            if not done and now_ms >= deadline_ms:
+                _close_row(row_id, "missed", None, None, 0, int(now_ms))
+                out["missed"].append({**info, "why": "time"})
+        except Exception as e:
+            logger.warning(f"{symbol} [{tf}] limit kutishda xato: {e}")
+    return out
+
+
 def _summary(rows) -> dict:
     n = len(rows)
     vals = [r for _, r in rows]
@@ -235,7 +294,7 @@ def get_stats(tf: str) -> dict:
             "SELECT symbol, result_r FROM signals WHERE tf=? AND status!='open' "
             "AND result_r IS NOT NULL", (tf,)).fetchall()
         pending = conn.execute(
-            "SELECT COUNT(*) FROM signals WHERE tf=? AND status='open'", (tf,)).fetchone()[0]
+            "SELECT COUNT(*) FROM signals WHERE tf=? AND status IN ('open','wait')", (tf,)).fetchone()[0]
         by_status = dict(conn.execute(
             "SELECT status, COUNT(*) FROM signals WHERE tf=? AND status!='open' GROUP BY status",
             (tf,)).fetchall())
