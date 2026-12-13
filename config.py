@@ -133,7 +133,7 @@ TRADFI_EXTRA = []
 
 # Kirish: "market" = pump/dump aniqlangan zahoti hozirgi narxda (standart); "pullback" = impuls cho'qqisidan PUMP_PB_FRAC*impuls orqaga qaytishda LIMIT; "market" = eski (hozirgi narx).
 # Narx PUMP_PB_WAIT_MIN daqiqada limitga tushmasa yoki limitga tushmay TP1 ga ketib qolsa signal 'missed' (statistikaga kirmaydi).
-PUMP_ENTRY_MODE = "market"
+PUMP_ENTRY_MODE = "pullback"
 PUMP_PB_FRAC = 0.30
 PUMP_PB_WAIT_MIN = 15
 # SL: cho'qqidan PUMP_SL_IMP_FRAC*impuls pastda (dump uchun yuqorida) + PUMP_SL_ATR*ATR. Minimal risk (xarajat R ga yeb qo'ymasin).
@@ -198,7 +198,7 @@ XEX_REJECT_ONLY_BYBIT = False
 
 PUMP_WORKERS = _i("PUMP_WORKERS", "4")
 PUMP_BACKTEST_BARS = _i("PUMP_BACKTEST_BARS", "2880")
-PUMP_SEND_CHART = _b("PUMP_SEND_CHART", "1")
+PUMP_SEND_CHART = _b("PUMP_SEND_CHART", "0")
 
 # Qolgan o'zgarmas texnik parametrlar
 PUMP_CORR_HIGH = 0.6
