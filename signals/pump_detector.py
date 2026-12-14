@@ -1038,10 +1038,12 @@ def backtest(symbol: str, bars: Optional[int] = None, btc_hist: Optional[list] =
             if a.tp3:
                 hit1, status, gross = sim.step3(a.side, a.entry, a.sl, a.tp1, a.tp2, a.tp3, 1.0, 2.0,
                                                 a.rr3, int(hit1), c1[j][2], c1[j][3], armed,
-                                                run_on, prev_mfe, float(C.PUMP_RUN_TRAIL_R))
+                                                run_on, prev_mfe, float(C.PUMP_RUN_TRAIL_R),
+                                                float(C.PUMP_TRAIL_EARLY_R))
             else:
                 hit1, status, gross = sim.step(a.side, a.entry, a.sl, a.tp1, a.tp2, 1.0, 2.0,
-                                               hit1, c1[j][2], c1[j][3], armed)
+                                               hit1, c1[j][2], c1[j][3], armed,
+                                               float(C.PUMP_TRAIL_EARLY_R), prev_mfe)
             if status: break
             if run_on and (j - start_j + 1) >= exp and int(hit1) < 3:
                 status = "expired"
@@ -1182,7 +1184,7 @@ def format_backtest(r: dict) -> str:
         f"До издержек: {r['gross_R']:+.2f}R | издержки: -{r['cost_R']:.2f}R",
         f"Среднее: {r['avg_R']:+.2f}R | Profit factor: {pf}",
         f"TP3: {bs.get('tp3', 0)} | TP3+трейл: {bs.get('run', 0)} | TP2: {bs.get('tp2', 0)} | TP1+TP2: {bs.get('lock', 0)} | "
-        f"TP1+BE: {bs.get('be', 0)} | BE(0R): {bs.get('be0', 0)} | SL: {bs.get('sl', 0)} | по сроку: {bs.get('expired', 0)} | затух: {bs.get('stale', 0)}",
+        f"TP1+трейл: {bs.get('trail', 0)} | TP1+BE: {bs.get('be', 0)} | BE(0R): {bs.get('be0', 0)} | SL: {bs.get('sl', 0)} | по сроку: {bs.get('expired', 0)} | затух: {bs.get('stale', 0)}",
         f"Limit не исполнился (пропущено): {r.get('missed', 0)}",
         f"Сильных (с TP3): {r.get('strong', 0)}",
     ]
@@ -1348,7 +1350,7 @@ async def cmd_pd_stats(update, context):
         f"Среднее: {st['avg_r']:+.2f}R | Profit factor: {pf}\n"
         f"Открытых: {st['pending']}\n\n"
         f"TP3: {bs.get('tp3', 0)} | TP3+трейл: {bs.get('run', 0)} | TP2: {bs.get('tp2', 0)} | TP1+TP2: {bs.get('lock', 0)} | "
-        f"TP1+BE: {bs.get('be', 0)} | BE(0R): {bs.get('be0', 0)} | SL: {bs.get('sl', 0)} | Истёк срок: {bs.get('expired', 0)}"
+        f"TP1+трейл: {bs.get('trail', 0)} | TP1+BE: {bs.get('be', 0)} | BE(0R): {bs.get('be0', 0)} | SL: {bs.get('sl', 0)} | Истёк срок: {bs.get('expired', 0)}"
         + (f" | Затух: {bs.get('stale', 0)}" if bs.get('stale') else "")
         + "\n\nПодробно: /pd_detail"
     )
