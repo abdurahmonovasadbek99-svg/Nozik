@@ -22,15 +22,22 @@ def cost_r(entry: float, sl: float, fee_pct: float, slip_pct: float) -> float:
     return 2 * (fee_pct + slip_pct) / risk_pct
 
 def step(side: str, entry: float, sl: float, tp1: float, tp2: float,
-         rr1: float, rr2: float, hit1: bool, hi: float, lo: float, be_armed: bool = False
+         rr1: float, rr2: float, hit1: bool, hi: float, lo: float, be_armed: bool = False,
+         early_r: float = 0.0, mfe_prev: float = 0.0
          ) -> Tuple[bool, Optional[str], Optional[float]]:
     """Bitta YOPILGAN sham. v10: KONSERVATIV tartib — bir shamda stop ham, TP ham bo'lsa
     avval STOP hisoblanadi (eski kod avval TP1 ni hisoblab, natijani chiroyli ko'rsatardi)."""
     long_ = side == "LONG"
     stop = entry if (hit1 or be_armed) else sl
+    stop_r = 0.0
+    if hit1 and early_r > 0:
+        risk = abs(entry - sl)
+        stop_r = max(0.0, mfe_prev - early_r)
+        if risk > 0 and stop_r > 0:
+            stop = entry + (stop_r * risk if long_ else -stop_r * risk)
     if (lo <= stop) if long_ else (hi >= stop):
         if hit1:
-            return hit1, "be", 0.5 * rr1
+            return hit1, ("trail" if stop_r > 0.05 else "be"), 0.5 * rr1 + 0.5 * stop_r
         return hit1, ("be0" if be_armed else "sl"), (0.0 if be_armed else -1.0)
 
     if not hit1 and ((hi >= tp1) if long_ else (lo <= tp1)):
@@ -53,7 +60,7 @@ W3 = (0.4, 0.3, 0.3)
 
 def step3(side: str, entry: float, sl: float, tp1: float, tp2: float, tp3: float,
           rr1: float, rr2: float, rr3: float, stage: int, hi: float, lo: float, be_armed: bool = False,
-          runner: bool = False, run_mfe: float = 0.0, trail_r: float = 1.0
+          runner: bool = False, run_mfe: float = 0.0, trail_r: float = 1.0, early_r: float = 0.0
           ) -> Tuple[int, Optional[str], Optional[float]]:
     """Bitta YOPILGAN sham. v10: avval stop (eski bosqich bo'yicha), keyin TP bosqichlari.
     v10.1 runner=True: TP3 urilganda yopilmaydi (stage=3), qoldiq 30% trail bilan yuradi:
@@ -66,13 +73,20 @@ def step3(side: str, entry: float, sl: float, tp1: float, tp2: float, tp3: float
         if (lo <= stop) if long_ else (hi >= stop):
             return 3, "run", W3[0] * rr1 + W3[1] * rr2 + W3[2] * stop_r
         return 3, None, None
-    stop = (entry if be_armed else sl) if stage == 0 else (entry if stage == 1 else tp1)
+    risk = abs(entry - sl)
+    stop_r = 0.0 if stage <= 1 else rr1                      # qat'iy pol: TP1 dan keyin kirish, TP2 dan keyin TP1
+    if early_r > 0 and stage in (1, 2):
+        stop_r = max(stop_r, run_mfe - early_r)               # erta trail
+    if stage == 0:
+        stop = entry if be_armed else sl
+    else:
+        stop = entry + (stop_r * risk if long_ else -stop_r * risk) if risk > 0 else (entry if stage == 1 else tp1)
     if (lo <= stop) if long_ else (hi >= stop):
         if stage == 0:
             return (0, "be0", 0.0) if be_armed else (0, "sl", -1.0)
         if stage == 1:
-            return 1, "be", W3[0] * rr1
-        return 2, "lock", W3[0] * rr1 + W3[1] * rr2 + W3[2] * rr1
+            return 1, ("trail" if stop_r > 0.05 else "be"), W3[0] * rr1 + (1 - W3[0]) * stop_r
+        return 2, ("trail" if stop_r > rr1 + 0.05 else "lock"), W3[0] * rr1 + W3[1] * rr2 + W3[2] * stop_r
 
     if stage == 0 and ((hi >= tp1) if long_ else (lo <= tp1)):
         stage = 1

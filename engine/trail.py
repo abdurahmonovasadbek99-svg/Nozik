@@ -92,6 +92,8 @@ def advise(m: dict, side: str, entry: float, sl: float, tp1: float, tp2: float,
     three = tp3 is not None
     if stage >= 3 and C.PUMP_RUNNER:
         return _advise_runner(m, side, entry, sl, tp2, key, now)
+    if stage in (1, 2) and C.PUMP_TRAIL_EARLY_R > 0:
+        return _advise_early(m, side, entry, sl, tp1, stage, key, now)
     stop_now = sl if stage == 0 else (entry if stage == 1 else tp1)
     next_tp = tp1 if stage == 0 else (tp2 if stage == 1 else (tp3 if three else None))
 
@@ -183,6 +185,30 @@ def _advise_runner(m: dict, side: str, entry: float, sl: float, tp2: float,
         f"🚀 Бегунок (остаток ~30%) · {m['r_now']:+.1f}R · цена {_px(m['price'])}",
         f"🛑 SL → <code>{_px(new_sl)}</code> ({stop_r:+.1f}R)",
         "💡 Не закрываем, SL тянем за ценой"])
+
+
+def _advise_early(m: dict, side: str, entry: float, sl: float, tp1: float, stage: int,
+                  key: Tuple[str, int], now: float) -> Optional[str]:
+    """TP1/TP2 dan keyin erta trail: SL = max(pol, cho'qqi(R) - PUMP_TRAIL_EARLY_R). Faqat >= 0.3R siljiganda xabar."""
+    risk = abs(entry - sl)
+    if risk <= 0:
+        return None
+    d = 1 if side == "LONG" else -1
+    st = _STATE.get(key, {"ts": 0.0, "label": None, "sl": None, "n": 0})
+    if now - st.get("early_ts", 0.0) < 300 or st.get("early_n", 0) >= 8:
+        return None
+    floor = 0.0 if stage == 1 else (tp1 - entry) * d / risk
+    peak_r = max(0.0, (m["peak"] - entry) * d / risk)
+    stop_r = max(floor, peak_r - C.PUMP_TRAIL_EARLY_R)
+    if stop_r - max(st.get("early_sl_r", floor), floor) < 0.3:
+        return None
+    new_sl = entry + d * stop_r * risk
+    st["early_ts"], st["early_sl_r"], st["early_n"] = now, stop_r, st.get("early_n", 0) + 1
+    _STATE[key] = st
+    return "\n".join([
+        f"📈 Трейл · {side} · {m['r_now']:+.1f}R · цена {_px(m['price'])}",
+        f"🛑 SL → <code>{_px(new_sl)}</code> ({stop_r:+.1f}R)",
+        f"💡 Тянем SL за ценой (~{C.PUMP_TRAIL_EARLY_R:g}R от пика)"])
 
 
 def check_open(get_klines_fn, tf: str, interval: str = "5") -> List[dict]:

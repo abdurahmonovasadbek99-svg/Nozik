@@ -166,10 +166,12 @@ def evaluate_pending(get_klines_fn, tf: str, interval: str, expire_candles: int,
                     rr3 = abs(tp3 - entry) / abs(entry - sl) if entry != sl else 3.0
                     hit1, status, gross = sim.step3(side, entry, sl, tp1, tp2, tp3, rr1, rr2, rr3,
                                                     hit1, x[2], x[3], armed,
-                                                    bool(C.PUMP_RUNNER), prev_mfe, float(C.PUMP_RUN_TRAIL_R))
+                                                    bool(C.PUMP_RUNNER), prev_mfe, float(C.PUMP_RUN_TRAIL_R),
+                                                    float(C.PUMP_TRAIL_EARLY_R))
                 else:
                     hit1, status, gross = sim.step(side, entry, sl, tp1, tp2, rr1, rr2,
-                                                   hit1, x[2], x[3], armed)
+                                                   hit1, x[2], x[3], armed,
+                                                   float(C.PUMP_TRAIL_EARLY_R), prev_mfe)
                                                    
                 if status: break
                 
@@ -384,7 +386,7 @@ def breakdown_text(tf: str) -> str:
             weak = sum(1 for r in exp if r[5] < 0.5)
             lines.append(f"• Истёк/затух: {len(exp)} · ср. MFE {avg([r[5] for r in exp]):.2f}R · "
                          f"не дошли до +0.5R: {weak}/{len(exp)} · ср. итог {avg([r[4] for r in exp]):+.2f}R")
-        win = [r for r in with_mfe if r[3] in ("tp2", "tp3", "run", "lock", "be")]
+        win = [r for r in with_mfe if r[3] in ("tp2", "tp3", "run", "trail", "lock", "be")]
         if win:
             lines.append(f"• Прибыльные: {len(win)} · ср. MFE {avg([r[5] for r in win]):.2f}R "
                          f"vs взято {avg([r[4] for r in win]):+.2f}R")
