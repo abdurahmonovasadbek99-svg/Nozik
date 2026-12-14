@@ -83,19 +83,32 @@ function trackLive(sig, candles) {
   var stage = 0, final = null, risk = Math.abs(sig.entry - sig.sl) || 1;
   var rr1 = Math.abs(sig.tp1 - sig.entry) / risk, rr2 = Math.abs(sig.tp2 - sig.entry) / risk;
   var start = (Math.floor(sig.sent_ts / 60) + 1) * 60000;           // signal kelgan minutdan KEYINGI sham
+  var runner = three && !!sig.runner, trail = sig.run_trail || 1, mfe = 0;
   for (var i = 0; i < candles.length; i++) {
     var c = candles[i]; if (c[0] < start) continue;
     var hi = c[2], lo = c[3];
-    var stop = stage === 0 ? sig.sl : (stage === 1 ? sig.entry : sig.tp1);
+    var prevMfe = mfe;
+    mfe = Math.max(mfe, (long ? hi - sig.entry : sig.entry - lo) / risk);
+    if (stage >= 3) {                                                 // begunok: stop = max(TP2, oldingi cho'qqi - trail)
+      var sr = Math.max(rr2, prevMfe - trail), sp = long ? sig.entry + sr * risk : sig.entry - sr * risk;
+      if (long ? lo <= sp : hi >= sp) { final = "run"; break; }
+      continue;
+    }
+    var early = sig.early_r || 0, sr = 0;
+    if (stage === 1) sr = early > 0 ? Math.max(0, prevMfe - early) : 0;
+    if (stage === 2) sr = early > 0 ? Math.max(rr1, prevMfe - early) : rr1;
+    var stop = stage === 0 ? sig.sl : (long ? sig.entry + sr * risk : sig.entry - sr * risk);
     if (long ? lo <= stop : hi >= stop) {
-      if (stage === 0) final = "sl"; else if (stage === 1) final = "be"; else final = three ? "lock" : "be";
+      if (stage === 0) final = "sl";
+      else if (stage === 1) final = sr > 0.05 ? "trail" : "be";
+      else final = three ? (sr > rr1 + 0.05 ? "trail" : "lock") : "be";
       break;
     }
     if (stage === 0 && (long ? hi >= sig.tp1 : lo <= sig.tp1)) stage = 1;
     if (stage === 1 && (long ? hi >= sig.tp2 : lo <= sig.tp2)) {
       if (three) stage = 2; else { stage = 2; final = "tp2"; break; }
     }
-    if (three && stage === 2 && (long ? hi >= sig.tp3 : lo <= sig.tp3)) { stage = 3; final = "tp3"; break; }
+    if (three && stage === 2 && (long ? hi >= sig.tp3 : lo <= sig.tp3)) { stage = 3; if (!runner) { final = "tp3"; break; } }
   }
   return { stage: stage, final: final };
 }
@@ -103,7 +116,7 @@ function trackLive(sig, candles) {
 var FINAL_TXT = {
   sl: ["❌ Сработал SL", "bad"], be: ["✅ TP1 взят, остаток закрыт в безубытке", "ok"],
   tp2: ["✅✅ TP2 достигнут", "ok"], tp3: ["🏆 TP3 достигнут", "ok"],
-  lock: ["✅✅ TP1+TP2 взяты, остаток закрыт по TP1", "ok"], expired: ["⏱ Срок сигнала истёк", ""]
+  lock: ["✅✅ TP1+TP2 взяты, остаток закрыт по TP1", "ok"], run: ["🚀 TP3 взят, остаток закрыт по трейлингу", "ok"], trail: ["✅ TP1 взят, остаток закрыт по трейлингу (в плюс)", "ok"], expired: ["⏱ Срок сигнала истёк", ""]
 };
 
 function currentState() {
@@ -118,6 +131,7 @@ function currentState() {
   if (lv.final) { var t2 = FINAL_TXT[lv.final]; return { text: t2[0] + " (по свечам 1м, предварительно)", cls: t2[1], stage: stage, final: lv.final }; }
   if (stage === 0) return { text: "🟢 Открыт · ждём TP1", cls: "", stage: 0, final: null };
   if (stage === 1) return { text: "🎯 TP1 взят · SL → вход (безубыток)", cls: "ok", stage: 1, final: null };
+  if (stage >= 3) return { text: "🏆 TP3 взят · остаток бежит, SL тянем за ценой", cls: "ok", stage: 3, final: null };
   return { text: three ? "🎯🎯 TP2 взят · SL → TP1 · цель TP3" : "🎯🎯 TP2 взят", cls: "ok", stage: 2, final: null };
 }
 

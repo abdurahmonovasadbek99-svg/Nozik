@@ -104,6 +104,15 @@ def get_signal(symbol: str, sent_ts: int):
     d = dict(zip(keys, row))
     d["interval"] = _TF_INTERVAL.get(d["tf"], "15")
     d["stage"] = int(d["stage"] or 0)
+    try:
+        import config as _C
+        d["runner"] = bool(_C.PUMP_RUNNER)
+        d["run_trail"] = float(_C.PUMP_RUN_TRAIL_R)
+        d["early_r"] = float(_C.PUMP_TRAIL_EARLY_R)
+    except Exception:
+        d["early_r"] = 0.0
+        d["runner"] = False
+        d["run_trail"] = 1.0
     return d
 
 
