@@ -64,7 +64,7 @@ PUMP_MAX_EXT_PCT = 10.0
 PUMP_MAX_RISK_PCT = 6.0  
 
 # 3. BALL TIZIMI (Qat'iy)
-PUMP_MIN_SCORE = 62  
+PUMP_MIN_SCORE = 75  
 PUMP_STRICT = _b("PUMP_STRICT", "1")     
 PUMP_SOFT = True  
 
@@ -84,6 +84,8 @@ PUMP_TP3_MIN_SCORE = 80
 PUMP_TP3_VOL_X = 4.0                     
 # v10.1: TP3 dan keyin qoldiq (30%) YOPILMAYDI — "begunok": SL TP2 ga o'tadi va narxdan PUMP_RUN_TRAIL_R (R) orqada suriladi.
 PUMP_RUNNER = True
+# v10.2: TP1 dan keyin SL "erta trail": stop = max(pol, shamdan oldingi cho'qqi(R) - PUMP_TRAIL_EARLY_R). pol: TP1 dan keyin = kirish (0R), TP2 dan keyin = TP1. 0 = o'chirilgan (eski qat'iy qoida).
+PUMP_TRAIL_EARLY_R = 0.8
 PUMP_RUN_TRAIL_R = 1.0
 PUMP_RUN_EXPIRE_CANDLES = 72             # begunok uchun muddat (5m sham): 72 = 6 soat
 
