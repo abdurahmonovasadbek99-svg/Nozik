@@ -21,6 +21,7 @@ from typing import Deque, Dict, List, Optional, Tuple
 import config as C
 from engine import db, sim
 from engine import bybit as A
+from signals import algo_base as AB, algo_pump, algo_dump
 
 logger = logging.getLogger("nozik.pump")
 
@@ -83,6 +84,19 @@ class Alert:
     limit: bool = False   # True = LIMIT (pullback) kirish, kutish rejimi
     mkt: float = 0.0      # signal paytidagi bozor narxi
     peak: float = 0.0     # impuls cho'qqisi
+    # --- v11 ---
+    algo: str = ""        # "pump" | "dump"
+    setup: str = ""       # "flag" | "limit" | "market"
+    day_chg: Optional[float] = None
+    eff: Optional[float] = None        # impuls % / hajm ×  (past = yutilish)
+    depth: float = 0.0                 # pauza chuqurligi (impuls ulushi)
+    stretch: Optional[float] = None
+    compress: Optional[float] = None
+    pause_vr: Optional[float] = None
+    chase: float = 0.0
+    imp_pct: float = 0.0
+    trig_lvl: Optional[float] = None
+    pause_n: int = 0
 
 
 def _f(x) -> float:
@@ -117,6 +131,9 @@ def _update_history_unlocked(items: List[dict], now: float) -> List[Tuple[str, f
             "spread": ((ask - bid) / ((ask + bid) / 2) * 100) if bid > 0 and ask >= bid else None,
             "funding": (_f(t.get("fundingRate")) * 100) if t.get("fundingRate") not in (None, "") else None,
             "turn": turn,
+            "chg24": (_f(t.get("price24hPcnt")) * 100) if t.get("price24hPcnt") not in (None, "") else None,
+            "hi24": _f(t.get("highPrice24h")) or None,
+            "lo24": _f(t.get("lowPrice24h")) or None,
         }
         h = _HIST.setdefault(sym, deque())
         h.append((now, price, oi))
@@ -143,17 +160,31 @@ def _at(sym: str, secs_ago: float, now: float, tol: float):
     return best if bd <= tol else None
 
 
+def _excursion(sym: str, secs: float, now: float, price: float, up: bool) -> float:
+    """Oxirgi `secs` soniyadagi eng katta siljish % (snapshotlar bo'yicha) — pauza paytida ham impulsni ko'radi."""
+    with _DATA_LOCK:
+        snaps = list(_HIST.get(sym, ()))
+    win = [x for x in snaps if x[0] >= now - secs]
+    if not win:
+        return 0.0
+    start = win[0][1]
+    if start <= 0:
+        return 0.0
+    ext = max([x[1] for x in win] + [price]) if up else min([x[1] for x in win] + [price])
+    return max(0.0, (ext / start - 1) * 100 if up else (1 - ext / start) * 100)
+
+
 def _prefilter(now: float, uni: List[Tuple[str, float, float]]) -> List[Tuple[float, str, float]]:
+    """v11: har tomon (pump/dump) o'z chegarasi bilan; impuls pauzaga o'tganda ham nomzod bo'lib qoladi."""
     out = []
     for sym, price, turn in uni:
         r = 0.0
         sf = size_factor(turn)
-        h5, h15 = _at(sym, 300, now, 100), _at(sym, 900, now, 150)
-        if getattr(C, "PUMP_MOVE_3M_PCT", 0) > 0:
-            h3 = _at(sym, 180, now, 70)
-            if h3 and h3[1] > 0: r = max(r, abs(price / h3[1] - 1) * 100 / (C.PUMP_MOVE_3M_PCT * sf))
-        if h5 and h5[1] > 0: r = max(r, abs(price / h5[1] - 1) * 100 / (C.PUMP_MOVE_5M_PCT * sf))
-        if h15 and h15[1] > 0: r = max(r, abs(price / h15[1] - 1) * 100 / (C.PUMP_MOVE_15M_PCT * sf))
+        for up in (True, False):
+            for secs, key in ((180, "MOVE_3M_PCT"), (300, "MOVE_5M_PCT"), (900, "MOVE_15M_PCT")):
+                thr = AB.cfg(up, key, 0)
+                if thr > 0:
+                    r = max(r, _excursion(sym, secs, now, price, up) / (thr * sf))
         if r >= PRE_RATIO: out.append((r, sym, turn))
     out.sort(reverse=True)
     return out[:C.PUMP_MAX_CANDIDATES]
@@ -263,26 +294,17 @@ def evaluate(symbol: str, c: list, oi_chg: Optional[float] = None, regime: str =
              c5: Optional[list] = None, c1h: Optional[list] = None,
              tk: Optional[dict] = None, ob: Optional[float] = None,
              ctx: Optional[dict] = None, xc: Optional[dict] = None,
-             min_score: Optional[float] = None) -> dict:
-    """v9.1: BTC tekshiruvlari olib tashlandi. Faqat o'z kuchiga qarab ishlaydi."""
+             min_score: Optional[float] = None, score_slack: float = 0.0,
+             style: Optional[str] = None, bt: bool = False) -> dict:
+    """v11: PUMP (LONG) va DUMP (SHORT) alohida algoritmlar (algo_pump / algo_dump).
+    Yo'nalish — har tomonning O'Z trigger chegaralariga ko'ra tanlanadi. Kirish uslubi: config.ENTRY_STYLE."""
     sf = size_factor(turn24 or ((tk or {}).get("turn") or 0.0))
-    T5, T15, VX = C.PUMP_MOVE_5M_PCT * sf, C.PUMP_MOVE_15M_PCT * sf, C.PUMP_VOL_X
-    T3 = getattr(C, "PUMP_MOVE_3M_PCT", 0) * sf
-    m: dict = {"symbol": symbol, "size_f": sf, "t5": T5, "t15": T15, "t3": T3}
-    if not c or len(c) < 50: return {"alert": None, "reject": "недостаточно истории 1m", "m": m}
+    m: dict = {"symbol": symbol, "size_f": sf}
+    if not c or len(c) < 50:
+        return {"alert": None, "reject": "недостаточно истории 1m", "m": m}
 
-    soft = bool(C.PUMP_SOFT)
-    penalty = 0.0
-    pen_reasons: List[str] = []
-
-    def _gate(msg: str, pts: float):
-        nonlocal penalty
-        if soft:
-            penalty += pts
-            pen_reasons.append(f"−{pts:g}: {msg}")
-            return None
-        return {"alert": None, "reject": msg, "m": m}
-
+    style = style or str(getattr(C, "ENTRY_STYLE", "flag"))
+    flag = style == "flag"
     price = c[-1][4]
     last5, last15, last30 = c[-5:], c[-15:], c[-30:]
     nb = max(40, min(int(C.PUMP_BASE_MINUTES), len(c) - 5))
@@ -290,294 +312,212 @@ def evaluate(symbol: str, c: list, oi_chg: Optional[float] = None, regime: str =
     ch5 = (price / last5[0][1] - 1) * 100
     ch15 = (price / last15[0][1] - 1) * 100
     ch3 = (price / c[-3][1] - 1) * 100
-    r5, r15 = abs(ch5) / T5, abs(ch15) / T15
-    r3 = abs(ch3) / T3 if T3 > 0 else 0.0
     m.update(price=price, ch5=ch5, ch15=ch15, ch3=ch3)
-    if max(r5, r15, r3) < 1:
-        return {"alert": None, "reject": f"движение ниже порога ({ch5:+.1f}% / 5м, {ch15:+.1f}% / 15м)", "m": m}
 
-    fast = r3 > max(r5, r15) and r3 >= 1
-    if not fast and ch5 * ch15 < 0 and r15 > r5:
-        return {"alert": None, "reject": f"направления 5м и 15м расходятся", "m": m}
-    if C.PUMP_COUNTER15_FRAC > 0 and ch5 * ch15 < 0 and r15 >= C.PUMP_COUNTER15_FRAC and abs(ch5) < abs(ch15) * 1.2:
-        return {"alert": None, "reject": f"отскок против 15м", "m": m}
-    
-    up = (ch3 > 0) if fast else ((ch5 if r5 >= r15 else ch15) > 0)
+    def exc(n: int, up_: bool) -> float:
+        """Oxirgi n sham ichidagi MAKSIMAL siljish % (flag uslubida pauzadan keyin ham impuls o'lchamini saqlaydi)."""
+        w = c[-n:]
+        o0 = w[0][1]
+        return (max(x[2] for x in w) / o0 - 1) * 100 if up_ else (1 - min(x[3] for x in w) / o0) * 100
+
+    def ratios(up_: bool):
+        s = 1 if up_ else -1
+        T3, T5, T15 = AB.cfg(up_, "MOVE_3M_PCT", 0) * sf, AB.cfg(up_, "MOVE_5M_PCT") * sf, AB.cfg(up_, "MOVE_15M_PCT") * sf
+        if flag:
+            e3, e5, e15 = exc(3, up_), exc(5, up_), exc(15, up_)
+        else:
+            e3, e5, e15 = s * ch3, s * ch5, s * ch15
+        r3 = max(0.0, e3) / T3 if T3 > 0 else 0.0
+        return (r3, max(0.0, e5) / T5, max(0.0, e15) / T15), (T3, T5, T15)
+
+    (rp, tp_), (rd, td_) = ratios(True), ratios(False)
+    mp, md = max(rp), max(rd)
+    up = mp >= md
+    (r3, r5, r15), (T3, T5, T15) = (rp, tp_) if up else (rd, td_)
+    m.update(t5=T5, t15=T15, t3=T3)
+    if max(mp, md) < 1:
+        return {"alert": None, "reject": f"движение ниже порога ({ch5:+.1f}% / 5м, {ch15:+.1f}% / 15м)", "m": m}
+    mr = max(r3, r5, r15)
     side, kind = ("LONG", "PUMP") if up else ("SHORT", "DUMP")
-    m["fast"] = fast
+    algo = algo_pump if up else algo_dump
+    fast = r3 > max(r5, r15) and r3 >= 1
+    m.update(fast=fast, side=side)
+    if not flag:
+        if not fast and ch5 * ch15 < 0 and r15 > r5:
+            return {"alert": None, "reject": "направления 5м и 15м расходятся", "m": m}
+        if (C.PUMP_COUNTER15_FRAC > 0 and ch5 * ch15 < 0 and abs(ch15) / T15 >= C.PUMP_COUNTER15_FRAC
+                and abs(ch5) < abs(ch15) * 1.2):
+            return {"alert": None, "reject": "отскок против 15м", "m": m}
 
     base_v = _base_volume(base)
-    if base_v <= 0: return {"alert": None, "reject": "нет базового объёма", "m": m}
-    vol_x = (sum(x[5] for x in last5) / 5) / base_v
+    if base_v <= 0:
+        return {"alert": None, "reject": "нет базового объёма", "m": m}
+
+    # ---- импульс и пауза ----
+    imp = AB.find_impulse(c, up)
+    if imp is None:
+        return {"alert": None, "reject": "нет чистого импульса", "m": m}
+    pz = AB.pause_info(c, imp, up)
+    vs = AB.vol_stats(c, base_v, imp, pz)
+    retr = ((imp["peak"] - price) if up else (price - imp["peak"])) / imp["imp"]
+    imp_pct = imp["imp"] / imp["start"] * 100 if imp["start"] > 0 else 0.0
+    m.update(retr=retr, depth=pz["depth"], imp_pct=imp_pct, pause_n=pz["n_closed"])
+
+    vol_last = (sum(x[5] for x in last5) / 5) / base_v
     if fast:
-        vol_x = max(vol_x, (sum(x[5] for x in c[-3:]) / 3) / base_v)
-        VX = max(VX, C.PUMP_FAST_VOL_X)
-    peak_x = max(x[5] for x in last5) / base_v
-    win_turn = sum(x[5] * x[4] for x in last5)
-    m.update(vol_x=vol_x, peak_x=peak_x, win_turn=win_turn)
-    if vol_x < VX: return {"alert": None, "reject": f"объём x{vol_x:.1f} < x{VX:g}", "m": m}
-    if win_turn < C.PUMP_MIN_WINDOW_TURNOVER_USDT: return {"alert": None, "reject": f"оборот за 5 мин мал", "m": m}
+        vol_last = max(vol_last, (sum(x[5] for x in c[-3:]) / 3) / base_v)
+    vol_x = max(vol_last, vs["imp_vol_x"]) if flag else vol_last
+    VX = AB.cfg(up, "VOL_X")
+    if fast:
+        VX = max(VX, AB.cfg(up, "FAST_VOL_X"))
+    m.update(vol_x=vol_x, peak_x=vs["peak_x"], vx_need=VX)
+    if vol_x < VX:
+        return {"alert": None, "reject": f"объём x{vol_x:.1f} < x{VX:g}", "m": m}
+    seg_n = 15 if flag else 5
+    win_turn = sum(x[5] * x[4] for x in c[-seg_n:])
+    if win_turn < C.PUMP_MIN_WINDOW_TURNOVER_USDT:
+        return {"alert": None, "reject": "оборот за окно мал", "m": m}
 
     spread = tk.get("spread") if tk else None
     funding = tk.get("funding") if tk else None
+    day_chg = tk.get("chg24") if tk else None
+    lo24 = tk.get("lo24") if tk else None
     if spread is not None:
         m["spread"] = spread
-        if C.PUMP_MAX_SPREAD_PCT > 0 and spread > C.PUMP_MAX_SPREAD_PCT: return {"alert": None, "reject": f"спред {spread:.2f}% > {C.PUMP_MAX_SPREAD_PCT:g}%", "m": m}
+        if C.PUMP_MAX_SPREAD_PCT > 0 and spread > C.PUMP_MAX_SPREAD_PCT:
+            return {"alert": None, "reject": f"спред {spread:.2f}% > {C.PUMP_MAX_SPREAD_PCT:g}%", "m": m}
 
-    atr_base = _atr_robust(c, len(c) - 5 - max(14, int(C.PUMP_ATR_WINDOW)), len(c) - 5, 0.30 if C.PUMP_ATR_WINDOW >= 60 else 0.15)
+    extra_pen, extra_reasons = 0.0, []
+    atr_base = _atr_robust(c, len(c) - 5 - max(14, int(C.PUMP_ATR_WINDOW)), len(c) - 5,
+                           0.30 if C.PUMP_ATR_WINDOW >= 60 else 0.15)
     move_atr = 0.0
     if atr_base > 0:
         move_atr = max(abs(price - last5[0][1]) / (atr_base * math.sqrt(5)),
                        abs(price - last15[0][1]) / (atr_base * math.sqrt(15)),
-                       abs(price - c[-3][1]) / (atr_base * math.sqrt(3)))
+                       abs(price - c[-3][1]) / (atr_base * math.sqrt(3)),
+                       imp["imp"] / (atr_base * math.sqrt(max(3, imp["n"]))))
         m["move_atr"] = move_atr
-        if C.PUMP_MIN_ATR_MULT > 0 and move_atr < C.PUMP_MIN_ATR_MULT:
-            msg = f"движение всего {move_atr:.1f}×ATR < {C.PUMP_MIN_ATR_MULT:g}×ATR"
-            if soft and move_atr >= 0.6 * C.PUMP_MIN_ATR_MULT: _gate(msg, 6)
-            else: return {"alert": None, "reject": msg, "m": m}
+        mn_atr = AB.cfg(up, "MIN_ATR_MULT", 0)
+        if mn_atr > 0 and move_atr < mn_atr:
+            msg = f"движение всего {move_atr:.1f}×ATR < {mn_atr:g}×ATR"
+            if move_atr >= 0.6 * mn_atr:
+                extra_pen += 6
+                extra_reasons.append(msg)
+            else:
+                return {"alert": None, "reject": msg, "m": m}
 
     lo30, hi30 = min(x[3] for x in last30), max(x[2] for x in last30)
     ext = (price / lo30 - 1) * 100 if up else (hi30 / price - 1) * 100
+    max_ext = AB.cfg(up, "MAX_EXT_PCT")
     m["ext"] = ext
-    if ext > C.PUMP_MAX_EXT_PCT: return {"alert": None, "reject": f"уже ушла на {ext:.0f}% за 30 мин", "m": m}
+    if ext > max_ext:
+        return {"alert": None, "reject": f"уже ушла на {ext:.0f}% за 30 мин", "m": m}
+    if retr > 0.5:
+        return {"alert": None, "reject": f"откат {retr * 100:.0f}% импульса", "m": m}
 
-    iw, i_lo, i_hi = None, 0, 0
-    for n_w in (15, 8, 5):
-        w = c[-n_w:]
-        a_lo = min(range(len(w)), key=lambda i: w[i][3])
-        a_hi = max(range(len(w)), key=lambda i: w[i][2])
-        if (up and a_lo <= a_hi) or ((not up) and a_hi <= a_lo):
-            iw, i_lo, i_hi = w, a_lo, a_hi
-            break
-    if iw is None: return {"alert": None, "reject": "нет чистого импульса", "m": m}
-    if up:
-        start, peak = iw[i_lo][3], iw[i_hi][2]
-        imp = peak - start
-        retr = (peak - price) / imp if imp > 0 else 1.0
+    atr = AB.atr14(c)
+    # ---- FLAG: пауза -> пробой ----
+    trig = {"ok": True, "lvl": None, "chase": 0.0}
+    if flag:
+        if pz["n_after"] == 0:
+            return {"alert": None, "reject": "импульс ещё идёт — ждём паузу", "m": m}
+        mp_n = int(AB.cfg(up, "FLAG_MIN_PAUSE"))
+        if pz["n_closed"] < mp_n:
+            return {"alert": None, "reject": f"пауза {pz['n_closed']}/{mp_n} мин — ждём", "m": m}
+        if pz["n_after"] > int(AB.cfg(up, "FLAG_MAX_PAUSE")) + 1:
+            return {"alert": None, "reject": f"пауза затянулась ({pz['n_after']} мин) — импульс остыл", "m": m}
+        if pz["depth"] > AB.cfg(up, "FLAG_MAX_DEPTH"):
+            return {"alert": None, "reject": f"откат внутри импульса {pz['depth'] * 100:.0f}% — импульс сломан", "m": m}
+        trig = AB.flag_trigger(c, imp, pz, up, price, int(AB.cfg(up, "FLAG_TRIG_N")))
+        m.update(trig_lvl=trig["lvl"], chase=trig["chase"])
+        if not trig["ok"]:
+            return {"alert": None, "reject": "пауза идёт — ждём пробой её границы", "m": m}
+        if trig["chase"] > AB.cfg(up, "FLAG_MAX_CHASE"):
+            return {"alert": None, "reject": f"пробой уже убежал ({trig['chase'] * 100:.0f}% импульса) — не гонимся", "m": m}
+        geo = AB.geometry_flag(c, imp, pz, trig, up, price, atr)
     else:
-        start, peak = iw[i_hi][2], iw[i_lo][3]
-        imp = start - peak
-        retr = (price - peak) / imp if imp > 0 else 1.0
-    m["retr"] = retr
-    if imp <= 0: return {"alert": None, "reject": "нет импульса", "m": m}
-    max_ret = 0.5 if soft else MAX_RETRACE
-    if retr > max_ret: return {"alert": None, "reject": f"откат {retr * 100:.0f}% импульса", "m": m}
-
-    if C.PUMP_MAX_WICK_FRAC > 0 and atr_base > 0:
-        for x in c[-2:]:
-            rng = x[2] - x[3]
-            if rng < 0.8 * atr_base: continue
-            wick = (x[2] - max(x[1], x[4])) if up else (min(x[1], x[4]) - x[3])
-            if wick / rng > C.PUMP_MAX_WICK_FRAC:
-                r_ = _gate(f"длинная тень ({wick / rng * 100:.0f}%)", 5)
-                if r_: return r_
-                break
-
-    if up:
-        run, dd = iw[i_lo][2], 0.0
-        for x in iw[i_lo + 1:]:
-            dd = max(dd, run - x[3])
-            run = max(run, x[2])
-    else:
-        run, dd = iw[i_hi][3], 0.0
-        for x in iw[i_hi + 1:]:
-            dd = max(dd, x[2] - run)
-            run = min(run, x[3])
-    pb = dd / imp
-    m["pullback"] = pb
-    if C.PUMP_STRICT and C.PUMP_MIN_PULLBACK > 0 and pb < C.PUMP_MIN_PULLBACK:
-        r_ = _gate(f"вертикальный всплеск без отката ({pb * 100:.0f}%)", C.PUMP_VERT_PENALTY)
-        if r_: return r_
-
-    atr = sum(max(x[2] - x[3], abs(x[2] - c[k - 1][4]), abs(x[3] - c[k - 1][4]))
-              for k, x in enumerate(c[-14:], start=len(c) - 14)) / 14
+        geo = AB.geometry_legacy(imp, up, price, retr, atr, style)
+    if geo.get("err"):
+        return {"alert": None, "reject": geo["err"], "m": m}
+    entry, sl, risk, risk_pct, limit = geo["entry"], geo["sl"], geo["risk"], geo["risk_pct"], geo["limit"]
     sgn = 1 if up else -1
-    pb_on = str(getattr(C, "PUMP_ENTRY_MODE", "market")) == "pullback" and C.PUMP_PB_FRAC > 0
-    limit = False
-    entry = price
-    if pb_on and retr < C.PUMP_PB_FRAC:
-        entry = peak - sgn * C.PUMP_PB_FRAC * imp      # LIMIT: impuls cho'qqisidan orqaga qaytishda
-        limit = True
-    sl_frac = C.PUMP_SL_IMP_FRAC if pb_on else C.PUMP_SL_IMP_FRAC_MKT
-    sl = peak - sgn * (sl_frac * imp + C.PUMP_SL_ATR * atr)
-    if (entry - sl) * sgn <= 0:
-        return {"alert": None, "reject": "импульс сломан (цена за уровнем SL)", "m": m}
-    risk = abs(entry - sl)
-    risk_pct = risk / entry * 100
-    if risk_pct < C.PUMP_MIN_RISK_PCT:                 # xarajat R ni yeb qo'ymasligi uchun SL ni kengaytiramiz
-        risk = entry * C.PUMP_MIN_RISK_PCT / 100
-        sl = entry - sgn * risk
-        risk_pct = C.PUMP_MIN_RISK_PCT
     m.update(risk_pct=risk_pct, limit=limit, entry=entry)
-    if risk_pct > C.PUMP_MAX_RISK_PCT: return {"alert": None, "reject": f"риск {risk_pct:.1f}% > {C.PUMP_MAX_RISK_PCT:g}%", "m": m}
-
+    if risk_pct > AB.cfg(up, "MAX_RISK_PCT"):
+        return {"alert": None, "reject": f"риск {risk_pct:.1f}% > {AB.cfg(up, 'MAX_RISK_PCT'):g}%", "m": m}
     tp1, tp2 = entry + sgn * risk, entry + sgn * 2 * risk
     cost_r = sim.cost_r(entry, sl, C.FEE_PCT, C.SLIPPAGE_PCT)
     m["cost_r"] = cost_r
-    if cost_r > C.PUMP_MAX_COST_R: return {"alert": None, "reject": f"издержки {cost_r:.2f}R > {C.PUMP_MAX_COST_R:.2f}R", "m": m}
+    if cost_r > C.PUMP_MAX_COST_R:
+        return {"alert": None, "reject": f"издержки {cost_r:.2f}R > {C.PUMP_MAX_COST_R:.2f}R", "m": m}
 
-    n_dir = sum(1 for x in c[-4:] if (x[4] > x[1]) == up)
     breakout = _is_breakout(c5, price, up) if c5 else None
-    pr = _pressure(last5)
+    pr = _pressure(c[-8:] if flag else last5)
     aligned_p = pr if up else -pr
-    m["pressure"] = aligned_p
-    m["breakout"] = breakout
-    
-    if C.PUMP_STRICT:
-        checks = []
-        if (not pb_on) and (n_dir < 3 or (c[-2][4] > c[-2][1]) != up): checks.append(("нет продолжения", 6))
-        if aligned_p < C.PUMP_MIN_PRESSURE: checks.append((f"давление слабое", 6))
-        if oi_chg is not None and oi_chg <= -2.0: checks.append((f"OI {oi_chg:+.1f}%", 10))
-        if breakout is False: checks.append((f"нет пробоя", 4))
-        for msg_, pts_ in checks:
-            r_ = _gate(msg_, pts_)
-            if r_: return r_
+    m.update(pressure=aligned_p, breakout=breakout)
 
     tc = trend_ctx(c1h, price, up) if (C.PUMP_TREND_FILTER and c1h) else None
     newcoin = False
     if C.PUMP_TREND_FILTER and C.PUMP_REQUIRE_TREND_DATA and c1h is not None and not tc:
-        if not C.PUMP_NEWCOIN_ALLOW: return {"alert": None, "reject": "нет данных 1ч", "m": m}
+        if not C.PUMP_NEWCOIN_ALLOW:
+            return {"alert": None, "reject": "нет данных 1ч", "m": m}
         newcoin = True
         m["newcoin"] = True
-    
     if tc:
         m.update(trend=tc["trend"], line_broken=tc["broken"])
-        if soft:
-            if tc["against"] and C.PUMP_TREND_HARD and not (C.PUMP_ALLOW_REVERSAL and tc["broken"]):
-                return {"alert": None, "reject": f"против 1ч тренда", "m": m}
-            if tc["against"]:
-                pts_ = C.PUMP_TREND_BROKEN_PENALTY if tc["broken"] else C.PUMP_TREND_AGAINST_PENALTY
-                penalty += pts_
-                pen_reasons.append(f"−{pts_}: против 1ч тренда")
-            elif tc["line"] is not None and tc["broken"] is False:
-                penalty += 3
-                pen_reasons.append(f"−3: цена не пробила линию тренда")
-        else:
-            if tc["against"] and not C.PUMP_ALLOW_REVERSAL: return {"alert": None, "reject": f"против 1ч тренда", "m": m}
-            if tc["line"] is not None and tc["broken"] is False: return {"alert": None, "reject": f"цена не пробила линию тренда", "m": m}
-            if tc["against"] and tc["line"] is None: return {"alert": None, "reject": f"против 1ч тренда", "m": m}
+        if tc["against"] and C.PUMP_TREND_HARD and not (C.PUMP_ALLOW_REVERSAL and tc["broken"]):
+            return {"alert": None, "reject": "против 1ч тренда", "m": m}
 
-    reasons: List[str] = []
-    score = 20.0
-    mr = max(r5, r15, r3)
-    score += min(10.0, 4 + (mr - 1) * 4)      # kuchli harakat = ko'pincha kech: ball cheklangan
-    reasons.append(f"Движение {ch5:+.1f}% / 5м, {ch15:+.1f}% / 15м")
-    if fast: reasons.append(f"⚡ Быстрый импульс {ch3:+.1f}% за 3м")
-    vr = vol_x / VX
-    score += min(15.0, 6 + (vr - 1) * 6)
-    reasons.append(f"Объём x{vol_x:.1f} (пик x{peak_x:.1f})")
-    if oi_chg is not None:
-        if oi_chg >= 1.0:
-            score += 12
-            reasons.append(f"OI {oi_chg:+.1f}% — новые позиции")
-        elif oi_chg <= -1.0:
-            score -= 8
-            reasons.append(f"OI {oi_chg:+.1f}% — закрытие")
-        else: reasons.append(f"OI {oi_chg:+.1f}%")
-    if 0.05 <= retr <= 0.30:
-        score += 5
-        reasons.append(f"Откат {retr * 100:.0f}%")
-    if n_dir >= 3 and not pb_on: score += 5
-    if breakout:
-        score += 10
-        reasons.append(f"Пробой диапазона")
-    if ext > 0.6 * C.PUMP_MAX_EXT_PCT:
-        score -= 12
-        reasons.append(f"Уже ушла {ext:.0f}%")
-    elif ext > 0.4 * C.PUMP_MAX_EXT_PCT:
-        score -= 5
-    if move_atr > 8:
-        score -= 6
-        reasons.append(f"Перегрет ({move_atr:.0f}×ATR)")
-    if limit:
-        reasons.append(f"Limit-вход: откат {C.PUMP_PB_FRAC * 100:.0f}% импульса")
-    if tc:
-        if not tc["against"]:
-            if tc["trend"] != "flat":
-                score += 8
-                reasons.append("По 1ч тренду")
-            if tc["broken"]:
-                score += 4
-                reasons.append("Пробой линии тренда")
-        elif not soft:
-            score -= 5
-            reasons.append("Разворот")
-    if newcoin:
-        score -= C.PUMP_NEWCOIN_PENALTY
-        reasons.append(f"Новый коин")
-    if aligned_p >= 0.35:
-        score += 5
-        reasons.append(f"Давление {aligned_p:+.2f}")
-    
-    if funding is not None:
-        m["funding"] = funding
-        if (up and funding >= C.PUMP_FUNDING_EXTREME) or ((not up) and funding <= -C.PUMP_FUNDING_EXTREME):
-            score -= 8
-            reasons.append(f"Funding {funding:+.2f}%")
-    if ob is not None:
-        m["ob_share"] = ob
-        if ob >= C.PUMP_OB_GOOD:
-            score += 5
-            reasons.append(f"Стакан за движение")
-        elif ob <= C.PUMP_OB_BAD:
-            score -= 5
-            reasons.append(f"Стакан против")
-            
-    if ctx:
-        tk_s, crowd, lw, la = ctx.get("taker"), ctx.get("crowd"), ctx.get("liq_with", 0.0), ctx.get("liq_against", 0.0)
-        if tk_s is not None:
-            m["taker"] = tk_s
-            if C.PUMP_STRICT and tk_s <= C.PUMP_TAKER_REJECT:
-                r_ = _gate(f"тейкеры против движения", 8)
-                if r_: return r_
-            if tk_s >= C.PUMP_TAKER_GOOD:
-                score += 5
-                reasons.append(f"Тейкеры за движение")
-            elif tk_s <= C.PUMP_TAKER_BAD:
-                score -= 6
-                reasons.append(f"Тейкеры слабо")
-        if crowd is not None:
-            m["crowd"] = crowd
-            if crowd >= C.PUMP_LS_CROWDED:
-                score -= 4
-                reasons.append(f"Толпа в эту сторону")
-            elif crowd <= C.PUMP_LS_FUEL:
-                score += 3
-                reasons.append(f"Топливо для сквиза")
-        if ctx.get("liq_ok"):
-            m["liq"] = (lw, la)
-            if lw >= C.PUMP_LIQ_MIN_USD:
-                score += 5
-                reasons.append(f"Ликвидации за движением")
-            elif la >= C.PUMP_LIQ_MIN_USD and la > lw:
-                score -= 5
-                reasons.append(f"Ликвидации против")
-                
-    xex_line = ""
+    # ---- контекст для алгоритма ----
+    xadj, xtxt, xex_line = 0, "", ""
     if xc:
         from engine import xex
         xadj, xtxt = xex.score_move(xc)
         m["xex"] = xc.get("line", "")
         xex_line = xc.get("line", "").replace("Биржи: ", "", 1)
-        if (C.XEX_REJECT_ONLY_BYBIT and C.PUMP_STRICT and xc["n"] >= 2 and not xc["agree"]):
+        if C.XEX_REJECT_ONLY_BYBIT and xc["n"] >= 2 and not xc["agree"]:
             return {"alert": None, "reject": "движение только на Bybit", "m": m}
-        if xadj: score += xadj
-        if xtxt: reasons.append(xtxt)
-        if xc.get("prem") is not None and abs(xc["prem"]) >= 0.5:
-            reasons.append(f"Цена Bybit отличается на {xc['prem']:+.2f}%")
-            
-    if penalty:
-        score -= penalty
-        reasons.extend(pen_reasons)
-        m["penalty"] = penalty
-        
-    score_i = max(0, min(100, int(round(score))))
+    eff = imp_pct / max(vs["imp_vol_x"], 1.0) if vs["imp_vol_x"] > 0 else None
+    cx = ctx or {}
+    F = {
+        "up": up, "price": price, "style": "flag" if flag else "legacy",
+        "ch3": ch3, "ch5": ch5, "ch15": ch15, "fast": fast, "mr": mr,
+        "vol_x": vol_x, "vx_need": VX, "imp_vol_x": vs["imp_vol_x"], "peak_x": vs["peak_x"],
+        "pause_vr": vs["pause_vr"], "imp_pct": imp_pct, "eff": eff,
+        "depth": pz["depth"], "retr": retr, "chase": trig["chase"],
+        "ext": ext, "max_ext": max_ext, "move_atr": move_atr, "pressure": aligned_p,
+        "breakout": breakout, "oi": oi_chg, "funding": funding, "day_chg": day_chg, "lo24": lo24,
+        "compress": AB.compression(c, imp, atr_base), "stretch": AB.stretch_1h(c1h, price, up),
+        "wick": AB.peak_wick(c, imp, up), "tc": tc, "newcoin": newcoin,
+        "ob": ob, "taker": cx.get("taker"), "crowd": cx.get("crowd"),
+        "liq_with": cx.get("liq_with", 0.0) or 0.0, "liq_against": cx.get("liq_against", 0.0) or 0.0,
+        "liq_ok": bool(cx.get("liq_ok")), "xex_adj": xadj, "xex_txt": xtxt,
+    }
+    bad = algo.pre(F)
+    if bad:
+        return {"alert": None, "reject": bad, "m": m}
+    if ob is not None: m["ob_share"] = ob
+    if funding is not None: m["funding"] = funding
+    if cx.get("taker") is not None: m["taker"] = cx["taker"]
+    if cx.get("crowd") is not None: m["crowd"] = cx["crowd"]
+    if day_chg is not None: m["day_chg"] = day_chg
+
+    pts, reasons = algo.score(F)
+    if extra_pen:
+        pts -= extra_pen
+        reasons.extend(f"−{extra_pen:g}: {t}" for t in extra_reasons)
+    if flag:
+        reasons.append(f"Вход: пробой паузы ({pz['n_closed']} мин, откат {pz['depth'] * 100:.0f}%) — по рынку")
+    elif limit:
+        reasons.append(f"Limit-вход: откат {C.PUMP_PB_FRAC * 100:.0f}% импульса")
+    score_i = max(0, min(100, int(round(pts))))
     m["score"] = score_i
-    # Birinchi o'tish (5m/1h/stakan/kontekst hali yo'q) — ball past bo'ladi; to'liq tekshiruv ikkinchi o'tishda.
-    enriched = any(v is not None for v in (c5, c1h, ob, ctx, xc))
-    base_need = C.PUMP_MIN_SCORE if min_score is None else min_score
-    need = base_need if enriched else base_need - C.PUMP_PRE_SCORE_SLACK
-    if score_i < need: return {"alert": None, "reject": f"скор {score_i} < {need:g}", "m": m}
+
+    fully = bt or (ob is not None) or (ctx is not None) or (xc is not None)
+    if min_score is not None:
+        need = min_score
+    else:
+        need = AB.cfg(up, "MIN_SCORE") - score_slack - (0 if fully else C.PUMP_PRE_SCORE_SLACK)
+    m["need"] = need
 
     tp3 = rr3 = None
     strong = (C.PUMP_TP3_ENABLED and score_i >= C.PUMP_TP3_MIN_SCORE and vol_x >= C.PUMP_TP3_VOL_X
@@ -592,13 +532,23 @@ def evaluate(symbol: str, c: list, oi_chg: Optional[float] = None, regime: str =
     alert = Alert(
         symbol=symbol, kind=kind, side=side, score=score_i, entry=entry, sl=sl, tp1=tp1, tp2=tp2,
         rr1=1.0, rr2=2.0, risk_pct=risk_pct, ts=ts, ch5=ch5, ch15=ch15, vol_x=vol_x,
-        peak_x=peak_x, oi_chg=oi_chg, ext=ext, retr=retr, turn24=turn24,
+        peak_x=vs["peak_x"], oi_chg=oi_chg, ext=ext, retr=retr, turn24=turn24,
         breakout=breakout, reasons=reasons, tp3=tp3, rr3=rr3,
         trend=(tc["trend"] if tc else None), line_broken=(tc["broken"] if tc else None),
         spread=spread, funding=funding, pressure=aligned_p, ob_share=ob, move_atr=move_atr,
-        candles=c[-60:], taker=(ctx or {}).get("taker"), crowd=(ctx or {}).get("crowd"),
-        liq_with=(ctx or {}).get("liq_with", 0.0) or 0.0, liq_against=(ctx or {}).get("liq_against", 0.0) or 0.0,
-        xex_line=xex_line, limit=limit, mkt=price, peak=peak)
+        candles=c[-60:], taker=cx.get("taker"), crowd=cx.get("crowd"),
+        liq_with=F["liq_with"], liq_against=F["liq_against"],
+        xex_line=xex_line, limit=limit, mkt=price, peak=imp["peak"],
+        algo=("pump" if up else "dump"), setup=("flag" if flag else style),
+        day_chg=day_chg, eff=eff, depth=pz["depth"], stretch=F["stretch"], compress=F["compress"],
+        pause_vr=vs["pause_vr"], chase=trig["chase"], imp_pct=imp_pct, trig_lvl=trig["lvl"],
+        pause_n=pz["n_closed"])
+    if score_i < need:
+        out = {"alert": None, "reject": f"скор {score_i} < {need:g}", "m": m}
+        if (fully and getattr(C, "SHADOW_ENABLED", False) and not limit
+                and score_i >= need - C.SHADOW_BAND):
+            out["shadow"] = alert
+        return out
     return {"alert": alert, "reject": None, "m": m}
 
 
@@ -673,6 +623,28 @@ def _paused() -> bool:
         return False
 
 
+SHADOW_TF = "pdsh"
+SHADOW_QUEUE: List["Alert"] = []
+
+
+def _shadow_room(sym: str, side: str) -> bool:
+    """Soya signali: cheklovlar (soatiga, ochiq soni) va shu coin+tomonda yaqinda real/soya signal yo'qligi."""
+    try:
+        now = int(time.time())
+        with db.tx() as conn:
+            n_h = conn.execute("SELECT COUNT(*) FROM signals WHERE tf=? AND sent_ts>=?",
+                               (SHADOW_TF, now - 3600)).fetchone()[0]
+            n_open = conn.execute("SELECT COUNT(*) FROM signals WHERE tf=? AND status='open'",
+                                  (SHADOW_TF,)).fetchone()[0]
+            dup = conn.execute("SELECT 1 FROM signals WHERE symbol=? AND side=? AND tf IN (?,?) AND sent_ts>=? LIMIT 1",
+                               (sym, side, TF, SHADOW_TF, now - C.PUMP_COOLDOWN_SECONDS)).fetchone()
+            opn = conn.execute("SELECT 1 FROM signals WHERE symbol=? AND side=? AND tf IN (?,?) "
+                               "AND status IN ('open','wait') LIMIT 1", (sym, side, TF, SHADOW_TF)).fetchone()
+        return (n_h < C.SHADOW_MAX_PER_HOUR and n_open < C.SHADOW_MAX_OPEN and dup is None and opn is None)
+    except Exception:
+        return False
+
+
 def mark_sent(a: Alert):
     _MEM_SENT[(a.symbol, a.side)] = time.time()
 
@@ -699,7 +671,7 @@ def _full_eval(sym: str, c: list, oi: Optional[float], regime: str, turn: float,
         f1h = ex.submit(_fetch_1h_closed, sym) if C.PUMP_TREND_FILTER else None
         c5 = f5.result()
         c1h = (f1h.result() or []) if f1h else None
-    res = evaluate(sym, c, oi, regime, turn, c5=c5, c1h=c1h, tk=tk)
+    res = evaluate(sym, c, oi, regime, turn, c5=c5, c1h=c1h, tk=tk)     # kontekst hali yo'q: chegara PRE_SLACK ga past
     a = res["alert"]
     if a:
         up = a.kind == "PUMP"
@@ -841,6 +813,9 @@ def scan() -> List[Alert]:
         a = res["alert"]
         if not a:
             rej_list.append(f"{sym}: {res.get('reject') or '?'}")
+            sh = res.get("shadow")
+            if sh is not None and C.SHADOW_ENABLED and _shadow_room(sym, sh.side):
+                SHADOW_QUEUE.append(sh)
             continue
         if _recent(sym, a.side, C.PUMP_COOLDOWN_SECONDS):
             rej_list.append(f"{sym}: cooldown {C.PUMP_COOLDOWN_SECONDS // 60} мин"); continue
@@ -879,10 +854,10 @@ def _pct(a: Alert, v: float) -> str:
 
 
 def grade_of(score: int):
-    if score >= 85: return "A+", "#2ecc71"
-    if score >= 75: return "A", "#2ecc71"
-    if score >= 65: return "B", "#f5b942"
-    if score >= 55: return "C", "#f08a4b"
+    if score >= 80: return "A+", "#2ecc71"
+    if score >= 70: return "A", "#2ecc71"
+    if score >= 60: return "B", "#f5b942"
+    if score >= 50: return "C", "#f08a4b"
     return "D", "#e5484d"
 
 
@@ -893,7 +868,7 @@ def format_alert(a: Alert) -> str:
     head = "🚀 PUMP" if up else "🩸 DUMP"
     fire = " 🔥" if a.score >= 80 else ""
     grade, _ = grade_of(a.score)
-    hours = C.PUMP_EXPIRE_CANDLES * 5 / 60
+    exp_min = int(AB.cfg(up, "EXPIRE_CANDLES")) * 5
     risk = abs(a.entry - a.sl)
     long_ = a.side == "LONG"
     limit_px = a.entry + (0.5 * risk if long_ else -0.5 * risk)
@@ -916,7 +891,8 @@ def format_alert(a: Alert) -> str:
         f"{bar(a.score)} <b>{grade}</b> · {a.score}/100 · <b>{a.side}</b>",
         "",
         (f"🎯 LIMIT вход <code>{p(a.entry)}</code> (сейчас <code>{p(a.mkt)}</code>) — ждём откат"
-         if a.limit else f"🎯 Вход <code>{p(a.entry)}</code>"),
+         if a.limit else (f"🎯 Вход по рынку <code>{p(a.entry)}</code> — пробой паузы"
+                          if a.setup == "flag" else f"🎯 Вход <code>{p(a.entry)}</code>")),
         f"🛑 SL <code>{p(a.sl)}</code> ({_pct(a, a.sl)})",
         f"✅ TP1 <code>{p(a.tp1)}</code> ({_pct(a, a.tp1)}) · TP2 <code>{p(a.tp2)}</code> ({_pct(a, a.tp2)})",
     ]
@@ -930,36 +906,44 @@ def format_alert(a: Alert) -> str:
     lines += ["", mv]
     if bits: lines.append("🧭 " + " · ".join(bits))
     if ctx: lines.append("🧱 " + " · ".join(ctx))
+    if a.setup == "flag":
+        pz_txt = "отскок" if not up else "пауза"
+        lines.append(f"🧩 Флаг: {pz_txt} {a.pause_n} мин, {a.depth * 100:.0f}% импульса"
+                     + (f" · граница {p(a.trig_lvl)}" if a.trig_lvl else ""))
+    if a.day_chg is not None: lines.append(f"📅 За сутки {a.day_chg:+.0f}%")
     if getattr(a, "xex_line", ""): lines.append("🌐 " + a.xex_line)
     note = pre_note(a.symbol, a.side)
     if note: lines.append(note)
     chase = "выше" if long_ else "ниже"
     if a.limit:
         lines.append(f"⏳ Limit действует {C.PUMP_PB_WAIT_MIN} мин. Не заполнился или цена ушла к TP1 без отката — отмена (не гонитесь)")
-        lines.append(f"⏱ после входа ~{hours:.0f} ч")
+        lines.append(f"⏱ после входа ~{exp_min} мин")
     else:
-        lines.append(f"⏱ ~{hours:.0f} ч · не догонять {chase} <code>{p(limit_px)}</code>")
+        lines.append(f"⏱ ~{exp_min} мин · не догонять {chase} <code>{p(limit_px)}</code>")
     lines.append("💡 Подсказки по SL/TP придут ответом на это сообщение")
     return "\n".join(lines)
 
 
 def format_check(symbol: str, res: dict) -> str:
     m, a = res["m"], res["alert"]
-    lines = [f"🔎 {symbol} — детектор pump/dump (1m)\n"]
-    if "ch5" in m: lines.append(f"Движение: {m['ch5']:+.2f}% / 5м, {m['ch15']:+.2f}% / 15м (порог {m.get('t5', C.PUMP_MOVE_5M_PCT):.2g}% / {m.get('t15', C.PUMP_MOVE_15M_PCT):.2g}%)")
-    if "vol_x" in m: lines.append(f"Объём: x{m['vol_x']:.1f} (нужно x{C.PUMP_VOL_X:g}), пик x{m['peak_x']:.1f}")
-    if "ext" in m: lines.append(f"Ушла за 30 мин: {m['ext']:.1f}% (макс. {C.PUMP_MAX_EXT_PCT:g}%)")
-    if "retr" in m: lines.append(f"Откат от экстремума: {m['retr'] * 100:.0f}% (макс. {MAX_RETRACE * 100:.0f}%)")
+    lines = [f"🔎 {symbol} — детектор pump/dump v11 (1m) · вход: {C.ENTRY_STYLE}\n"]
+    if "ch5" in m:
+        lines.append(f"Движение: {m['ch5']:+.2f}% / 5м, {m['ch15']:+.2f}% / 15м, {m.get('ch3', 0):+.2f}% / 3м"
+                     f" (порог {m.get('side', '')}: {m.get('t5', 0):.2g}% / {m.get('t15', 0):.2g}%)")
+    if "vol_x" in m: lines.append(f"Объём: x{m['vol_x']:.1f} (нужно x{m.get('vx_need', C.PUMP_VOL_X):g}), пик x{m['peak_x']:.1f}")
+    if "ext" in m: lines.append(f"Ушла за 30 мин: {m['ext']:.1f}%")
+    if "depth" in m: lines.append(f"Пауза: {m.get('pause_n', 0)} мин · откат внутри импульса {m['depth'] * 100:.0f}% · от пика сейчас {m.get('retr', 0) * 100:.0f}%")
+    if m.get("trig_lvl"): lines.append(f"Граница паузы: {m['trig_lvl']:.6g} · убежало {m.get('chase', 0) * 100:.0f}% импульса")
     if m.get("breakout") is not None: lines.append("Пробой диапазона: " + ("да ✅" if m["breakout"] else "нет ❌"))
-    if "pullback" in m: lines.append(f"Откат внутри импульса: {m['pullback'] * 100:.0f}% (нужно от {C.PUMP_MIN_PULLBACK * 100:.0f}%)")
     if "cost_r" in m: lines.append(f"Риск {m['risk_pct']:.1f}% · издержки {m['cost_r']:.2f}R (макс. {C.PUMP_MAX_COST_R:.2f}R)")
     if m.get("trend"): lines.append(f"Тренд 1ч: {m['trend']}" + (", линия пробита ✅" if m.get("line_broken") else ""))
-    if "move_atr" in m: lines.append(f"Движение в ATR: {m['move_atr']:.1f}× (нужно от {C.PUMP_MIN_ATR_MULT:g}×)")
+    if "move_atr" in m: lines.append(f"Движение в ATR: {m['move_atr']:.1f}×")
     if "spread" in m: lines.append(f"Спред: {m['spread']:.2f}% (макс. {C.PUMP_MAX_SPREAD_PCT:g}%)")
-    if "pressure" in m: lines.append(f"Давление: {m['pressure']:+.2f} (нужно от {C.PUMP_MIN_PRESSURE:g})")
+    if "pressure" in m: lines.append(f"Давление: {m['pressure']:+.2f}")
     if m.get("funding") is not None: lines.append(f"Funding: {m['funding']:+.3f}%")
+    if m.get("day_chg") is not None: lines.append(f"За сутки: {m['day_chg']:+.1f}%")
     if m.get("ob_share") is not None: lines.append(f"Стакан за движение: {m['ob_share'] * 100:.0f}%")
-    if "score" in m: lines.append(f"Скор: {m['score']}/100 (порог {C.PUMP_MIN_SCORE})")
+    if "score" in m: lines.append(f"Скор: {m['score']}/100 (нужно {m.get('need', 0):g})")
     lines.append("")
     if a: lines.append(f"✅ Условия выполнены: {a.kind} ({a.side}). Сигнал отправился бы.")
     else: lines.append(f"❌ Не проходит: {res['reject']}")
@@ -982,15 +966,19 @@ def _aggregate_5m(c1: list) -> list:
     return out
 
 
-def backtest(symbol: str, bars: Optional[int] = None, btc_hist: Optional[list] = None) -> Optional[dict]:
+def _bt_load(symbol: str, bars: Optional[int] = None):
     bars = bars or C.PUMP_BACKTEST_BARS
     c1 = A.bybit_klines_history(symbol, "1", bars)
     if len(c1) < 400: return None
     b5 = _aggregate_5m(c1)
-    h1: list = []
-    if C.PUMP_TREND_FILTER: h1 = A.bybit_klines_history(symbol, "60", len(c1) // 60 + 130)
-    
-    exp = C.PUMP_EXPIRE_CANDLES * 5
+    h1: list = A.bybit_klines_history(symbol, "60", len(c1) // 60 + 130) if C.PUMP_TREND_FILTER else []
+    return c1, b5, h1
+
+
+def _bt_sim(symbol: str, data, style: Optional[str] = None) -> dict:
+    """Bir coin bo'yicha tarixiy sinov. Pump/dump har tomon o'z muddati va stale qoidasi bilan."""
+    c1, b5, h1 = data
+    st = style or str(getattr(C, "ENTRY_STYLE", "flag"))
     cool = max(1, C.PUMP_COOLDOWN_SECONDS // 60)
     trades: List[dict] = []
     missed = 0
@@ -998,22 +986,25 @@ def backtest(symbol: str, bars: Optional[int] = None, btc_hist: Optional[list] =
     k, i, kh = 0, W - 1, 0
     while i < len(c1) - 1:
         w = c1[i - (W - 1):i + 1]
-        res = evaluate(symbol, w, None, "neutral", 0.0, now_ms=w[-1][0])
+        res = evaluate(symbol, w, None, "neutral", 0.0, now_ms=w[-1][0], style=st)
         if res["alert"]:
             while k < len(b5) and b5[k][0] + 300000 <= w[-1][0] + 60000: k += 1
             while kh < len(h1) and h1[kh][0] + 3600000 <= w[-1][0] + 60000: kh += 1
-            # Backtestda OI/stakan/taker/xex yo'q (ular jonli ballga ~30 gacha qo'shadi) — chegara shuncha pasaytiriladi
+            # Backtestda OI/stakan/taker/xex yo'q — chegara BT_SCORE_SLACK ga past
             res = evaluate(symbol, w, None, "neutral", 0.0, now_ms=w[-1][0],
                            c5=b5[max(0, k - 130):k], c1h=(h1[max(0, kh - 120):kh] if h1 else None),
-                           min_score=C.PUMP_MIN_SCORE - C.PUMP_BT_SCORE_SLACK)
+                           style=st, bt=True, score_slack=C.PUMP_BT_SCORE_SLACK)
         a = res["alert"]
         if not a:
             i += 1
             continue
+        long_ = a.side == "LONG"
+        exp = int(AB.cfg(long_, "EXPIRE_CANDLES")) * 5
+        stale_c = int(AB.cfg(long_, "STALE_CANDLES", 0))
+        stale_mfe = float(AB.cfg(long_, "STALE_MIN_MFE_R", 0.25))
         start_j = i + 1
         if a.limit:
-            # LIMIT kirish: PUMP_PB_WAIT_MIN daqiqa ichida limitga tushishi kerak; tushmay TP1 ga ketsa — o'tkazib yuborilgan
-            filled_j, long_ = None, a.side == "LONG"
+            filled_j = None
             for j in range(i + 1, min(len(c1), i + 1 + C.PUMP_PB_WAIT_MIN)):
                 if (c1[j][3] <= a.entry) if long_ else (c1[j][2] >= a.entry):
                     filled_j = j
@@ -1022,19 +1013,19 @@ def backtest(symbol: str, bars: Optional[int] = None, btc_hist: Optional[list] =
                     break
             if filled_j is None:
                 missed += 1
-                i += cool          # jonli botdagidek: signal yuborilgan, cooldown ketadi
+                i += cool
                 continue
             start_j = filled_j
         run_on = bool(a.tp3 and C.PUMP_RUNNER)
         end = min(len(c1), start_j + (C.PUMP_RUN_EXPIRE_CANDLES * 5 if run_on else exp))
         hit1, status, gross = False, None, None
-        bt_risk, bt_mfe, bt_long = abs(a.entry - a.sl), 0.0, a.side == "LONG"
-        stale_min = C.PUMP_STALE_CANDLES * 5
+        bt_risk, bt_mfe = abs(a.entry - a.sl), 0.0
+        stale_min = stale_c * 5
         for j in range(start_j, end):
             armed = bool(C.PUMP_BE_AT_R > 0 and not hit1 and bt_mfe >= C.PUMP_BE_AT_R)
             prev_mfe = bt_mfe
             if j > start_j and bt_risk > 0:
-                bt_mfe = max(bt_mfe, ((c1[j][2] - a.entry) if bt_long else (a.entry - c1[j][3])) / bt_risk)
+                bt_mfe = max(bt_mfe, ((c1[j][2] - a.entry) if long_ else (a.entry - c1[j][3])) / bt_risk)
             if a.tp3:
                 hit1, status, gross = sim.step3(a.side, a.entry, a.sl, a.tp1, a.tp2, a.tp3, 1.0, 2.0,
                                                 a.rr3, int(hit1), c1[j][2], c1[j][3], armed,
@@ -1049,7 +1040,7 @@ def backtest(symbol: str, bars: Optional[int] = None, btc_hist: Optional[list] =
                 status = "expired"
                 gross = sim.expire_gross3(a.side, a.entry, a.sl, 1.0, 2.0, int(hit1), c1[j][4])
                 break
-            if C.PUMP_STALE_CANDLES and (j - start_j + 1) >= stale_min and not hit1 and bt_mfe < C.PUMP_STALE_MIN_MFE_R:
+            if stale_c and (j - start_j + 1) >= stale_min and not hit1 and bt_mfe < stale_mfe:
                 status, gross = "stale", sim.expire_gross(a.side, a.entry, a.sl, 1.0, False, c1[j][4])
                 break
         if not status:
@@ -1061,7 +1052,14 @@ def backtest(symbol: str, bars: Optional[int] = None, btc_hist: Optional[list] =
         trades.append({"side": a.side, "score": a.score, "status": status, "tp3": bool(a.tp3),
                        "gross": gross, "net": gross - cost, "cost": cost})
         i += cool
-    return {"symbol": symbol, "bars": len(c1), "trades": trades, "missed": missed}
+    return {"symbol": symbol, "bars": len(c1), "trades": trades, "missed": missed, "style": st}
+
+
+def backtest(symbol: str, bars: Optional[int] = None, btc_hist: Optional[list] = None,
+             style: Optional[str] = None) -> Optional[dict]:
+    data = _bt_load(symbol, bars)
+    if not data: return None
+    return _bt_sim(symbol, data, style)
 
 
 def why(symbol: str, bars: Optional[int] = None) -> Optional[dict]:
@@ -1131,21 +1129,45 @@ def format_why(r: dict) -> str:
     return "\n".join(lines)[:3800]
 
 
-def backtest_many(symbols: List[str]) -> Optional[dict]:
+def backtest_many(symbols: List[str], style: Optional[str] = None) -> Optional[dict]:
     allt, per, ok = [], [], 0
     bars = 0
-    miss_total = [0]
+    miss_total = 0
     for sym in symbols:
-        r = backtest(sym)
+        r = backtest(sym, style=style)
         if not r: continue
         ok += 1
         bars += r["bars"]
         allt.extend(r["trades"])
-        miss_total[0] += r.get("missed", 0)
+        miss_total += r.get("missed", 0)
         per.append((sym, len(r["trades"]), sum(t["net"] for t in r["trades"])))
     if not ok: return None
     out = summarize(allt, per, ok, bars)
-    out["missed"] = miss_total[0]
+    out["missed"] = miss_total
+    out["style"] = style or str(getattr(C, "ENTRY_STYLE", "flag"))
+    return out
+
+
+def backtest_compare(symbols: List[str], styles=("flag", "limit", "market")) -> Optional[dict]:
+    """Bir xil tarixiy ma'lumotda uchala kirish uslubini solishtiradi (ma'lumot bir marta yuklanadi)."""
+    acc = {st: {"t": [], "per": [], "miss": 0} for st in styles}
+    ok, bars = 0, 0
+    for sym in symbols:
+        data = _bt_load(sym)
+        if not data: continue
+        ok += 1
+        bars += len(data[0])
+        for st in styles:
+            r = _bt_sim(sym, data, st)
+            acc[st]["t"].extend(r["trades"])
+            acc[st]["miss"] += r["missed"]
+            acc[st]["per"].append((sym, len(r["trades"]), sum(t["net"] for t in r["trades"])))
+    if not ok: return None
+    out = {"symbols_ok": ok, "bars": bars, "styles": {}}
+    for st in styles:
+        r = summarize(acc[st]["t"], acc[st]["per"], ok, bars)
+        r["missed"] = acc[st]["miss"]
+        out["styles"][st] = r
     return out
 
 
@@ -1155,6 +1177,10 @@ def summarize(trades: List[dict], per: list, ok: int, bars: int) -> dict:
     gains, losses = sum(x for x in nets if x > 0), -sum(x for x in nets if x < 0)
     by_status: Dict[str, int] = {}
     for t in trades: by_status[t["status"]] = by_status.get(t["status"], 0) + 1
+    by_side = {}
+    for sd in ("LONG", "SHORT"):
+        xs = [t["net"] for t in trades if t["side"] == sd]
+        by_side[sd] = {"n": len(xs), "wins": sum(1 for x in xs if x > 0), "R": round(sum(xs), 2)}
     return {
         "symbols_ok": ok, "bars": bars, "trades": n,
         "wins": sum(1 for x in nets if x > 0),
@@ -1164,7 +1190,7 @@ def summarize(trades: List[dict], per: list, ok: int, bars: int) -> dict:
         "cost_R": round(sum(t["cost"] for t in trades), 2),
         "avg_R": round(sum(nets) / n, 2) if n else 0,
         "pf": round(gains / losses, 2) if losses > 0 else None,
-        "by_status": by_status, "strong": sum(1 for t in trades if t.get("tp3")),
+        "by_status": by_status, "by_side": by_side, "strong": sum(1 for t in trades if t.get("tp3")),
         "per_symbol": sorted(per, key=lambda x: -x[2]),
         "profitable_symbols": sum(1 for _, nn, r in per if nn and r > 0),
         "active_symbols": sum(1 for _, nn, _ in per if nn),
@@ -1176,13 +1202,18 @@ def format_backtest(r: dict) -> str:
     n = r["trades"]
     pf = r["pf"] if r["pf"] is not None else "—"
     bs = r["by_status"]
+    sd = r.get("by_side", {})
     lines = [
-        f"🧪 Pump/Dump бэктест, ~{days:.1f} дн., токенов: {r['symbols_ok']}", "",
+        f"🧪 Pump/Dump бэктест ({r.get('style', C.ENTRY_STYLE)}), ~{days:.1f} дн., токенов: {r['symbols_ok']}", "",
         f"Сделок: {n}",
         f"Прибыльных: {r['wins']} ({r['winrate']}%)",
         f"Итого (после издержек): {r['total_R']:+.2f}R",
         f"До издержек: {r['gross_R']:+.2f}R | издержки: -{r['cost_R']:.2f}R",
         f"Среднее: {r['avg_R']:+.2f}R | Profit factor: {pf}",
+    ]
+    if sd:
+        lines.append(f"LONG: {sd['LONG']['n']} сд · {sd['LONG']['R']:+.1f}R | SHORT: {sd['SHORT']['n']} сд · {sd['SHORT']['R']:+.1f}R")
+    lines += [
         f"TP3: {bs.get('tp3', 0)} | TP3+трейл: {bs.get('run', 0)} | TP2: {bs.get('tp2', 0)} | TP1+TP2: {bs.get('lock', 0)} | "
         f"TP1+трейл: {bs.get('trail', 0)} | TP1+BE: {bs.get('be', 0)} | BE(0R): {bs.get('be0', 0)} | SL: {bs.get('sl', 0)} | по сроку: {bs.get('expired', 0)} | затух: {bs.get('stale', 0)}",
         f"Limit не исполнился (пропущено): {r.get('missed', 0)}",
@@ -1191,10 +1222,26 @@ def format_backtest(r: dict) -> str:
     if r["active_symbols"]:
         lines.append(f"Токенов в плюсе: {r['profitable_symbols']}/{r['active_symbols']}")
         top = r["per_symbol"]
-        lines.append("Лучшие: " + ", ".join(f"{s} {t:+.1f}R" for s, nn, t in top[:3] if nn))
-        lines.append("Худшие: " + ", ".join(f"{s} {t:+.1f}R" for s, nn, t in top[-3:][::-1] if nn))
+        lines.append("Лучшие: " + ", ".join(f"{s_} {t:+.1f}R" for s_, nn, t in top[:3] if nn))
+        lines.append("Худшие: " + ", ".join(f"{s_} {t:+.1f}R" for s_, nn, t in top[-3:][::-1] if nn))
+    lines.append("\nℹ️ Бэктест без OI/стакана/тейкеров/других бирж — ориентир, не гарантия.")
     if n < 30:
-        lines.append("\n⚠️ Меньше 30 сделок — статистически ненадёжно.")
+        lines.append("⚠️ Меньше 30 сделок — статистически ненадёжно.")
+    return "\n".join(lines)
+
+
+def format_compare(r: dict) -> str:
+    days = r["bars"] / max(r["symbols_ok"], 1) / 60 / 24
+    lines = [f"🧪 Сравнение стилей входа · ~{days:.1f} дн. · токенов {r['symbols_ok']}", ""]
+    names = {"flag": "flag (пауза→пробой)", "limit": "limit (откат 30%)", "market": "market (сразу)"}
+    for st, x in r["styles"].items():
+        pf = x["pf"] if x["pf"] is not None else "—"
+        sd = x["by_side"]
+        lines.append(f"<b>{names.get(st, st)}</b>\n"
+                     f"  сделок {x['trades']} · WR {x['winrate']}% · {x['total_R']:+.1f}R · ср. {x['avg_R']:+.2f}R · PF {pf}\n"
+                     f"  LONG {sd['LONG']['n']}/{sd['LONG']['R']:+.1f}R · SHORT {sd['SHORT']['n']}/{sd['SHORT']['R']:+.1f}R"
+                     + (f" · limit пропущено {x['missed']}" if x.get("missed") else ""))
+    lines.append("\nℹ️ Без OI/стакана/тейкеров/бирж. Выбирайте по большому числу сделок, не по одному прогону.")
     return "\n".join(lines)
 
 
@@ -1240,6 +1287,17 @@ async def _run(bot) -> int:
             from engine import features
             await asyncio.to_thread(features.record, a)
             sent += 1
+        shadows, SHADOW_QUEUE[:] = list(SHADOW_QUEUE), []
+        for sh in shadows[:3]:
+            try:
+                sh.tf = SHADOW_TF
+                sh.candles = []
+                sh.sent_ts = int(time.time())
+                await asyncio.to_thread(record_signal, sh, sh.sent_ts)
+                from engine import features as _ft
+                await asyncio.to_thread(_ft.record, sh)
+            except Exception as e:
+                logger.warning(f"Soya signalni yozib bo'lmadi: {e}")
         pre, PRE_QUEUE[:] = list(PRE_QUEUE), []
         for d in pre:
             if not C.PUMP_PRE_STANDALONE or d["bias"] == "none": continue
@@ -1293,6 +1351,13 @@ async def _job_eval(context):
     for r in closed:
         await tg.notify(context.bot, ADMIN_CHAT_IDS, tg.result_text(r, "pump"),
                         r["symbol"], r.get("tf", TF), r.get("sent_ts"), unpin=True)
+    if C.SHADOW_ENABLED:
+        try:      # soya signallar: xabarsiz, faqat statistika uchun
+            await asyncio.to_thread(
+                evaluate_pending, A.bybit_klines, SHADOW_TF, EVAL_INTERVAL, C.PUMP_EXPIRE_CANDLES, None,
+                C.PUMP_STALE_CANDLES, C.PUMP_STALE_MIN_MFE_R)
+        except Exception as e:
+            logger.warning(f"Soya baholashda xato: {e}")
     try:
         from engine import trail
         tips = await asyncio.to_thread(trail.check_open, A.bybit_klines, TF, EVAL_INTERVAL)
@@ -1369,13 +1434,20 @@ _bt_lock = asyncio.Lock()
 
 
 async def cmd_pd_backtest(update, context):
+    """/pd_backtest [flag|limit|market] [SYMBOL]"""
     if not _is_admin(update): return
     if _bt_lock.locked():
         await update.message.reply_text("⏳ Бэктест уже идёт, подождите.")
         return
+    args = [a_.lower() for a_ in (context.args or [])]
+    style = None
+    if args and args[0] in ("flag", "limit", "market"):
+        style = args.pop(0)
     async with _bt_lock:
-        if context.args:
-            syms = [context.args[0].upper()]
+        if args:
+            sym = args[0].upper()
+            if not sym.endswith("USDT"): sym += "USDT"
+            syms = [sym]
             await update.message.reply_text(f"🧪 {syms[0]}: бэктест pump/dump (до 1 мин)...")
         else:
             n = C.BACKTEST_TOP_N
@@ -1383,11 +1455,35 @@ async def cmd_pd_backtest(update, context):
             await update.message.reply_text(
                 f"🧪 Бэктест pump/dump по {len(syms)} токенам (~{C.PUMP_BACKTEST_BARS / 1440:.0f} дн.). "
                 "Это займёт 1–3 минуты...")
-        r = await asyncio.to_thread(backtest_many, syms)
+        r = await asyncio.to_thread(backtest_many, syms, style)
     if not r:
         await update.message.reply_text("❌ Не удалось получить данные.")
         return
     await update.message.reply_text(format_backtest(r))
+
+
+async def cmd_pd_cmp(update, context):
+    """/pd_cmp — flag / limit / market uslublarini bir xil tarixda solishtirish."""
+    if not _is_admin(update): return
+    if _bt_lock.locked():
+        await update.message.reply_text("⏳ Бэктест уже идёт, подождите.")
+        return
+    async with _bt_lock:
+        n = C.BACKTEST_TOP_N
+        syms = await asyncio.to_thread(lambda: A.universe()[:n])
+        await update.message.reply_text(f"🧪 Сравниваю стили входа на {len(syms)} токенах (2–4 минуты)...")
+        r = await asyncio.to_thread(backtest_compare, syms)
+    if not r:
+        await update.message.reply_text("❌ Не удалось получить данные.")
+        return
+    await update.message.reply_text(format_compare(r), parse_mode="HTML")
+
+
+async def cmd_pd_shadow(update, context):
+    if not _is_admin(update): return
+    from engine.evaluator import shadow_text
+    text = await asyncio.to_thread(shadow_text, TF, SHADOW_TF)
+    await update.message.reply_text(text)
 
 
 async def cmd_pd_why(update, context):
@@ -1418,16 +1514,17 @@ def _liq_on() -> bool:
 
 
 def settings_text() -> str:
+    st = {"flag": "FLAG (пауза → пробой, по рынку)", "limit": f"LIMIT-откат {C.PUMP_PB_FRAC * 100:g}%",
+          "market": "по рынку сразу"}.get(str(C.ENTRY_STYLE), str(C.ENTRY_STYLE))
     return (
-        f"🧬 Версия v10.0 · вход: {'LIMIT-откат ' + format(C.PUMP_PB_FRAC * 100, 'g') + '%, ждём ' + str(C.PUMP_PB_WAIT_MIN) + ' мин' if C.PUMP_ENTRY_MODE == 'pullback' else 'по рынку'}"
-        f" · TradFi: {'исключён' if C.EXCLUDE_TRADFI else 'включён'}\n"
-        f"🚀 <b>Pump/Dump</b>: {'вкл' if C.USE_PUMP_DETECTOR else 'выкл'} · "
-        f"скор ≥{C.PUMP_MIN_SCORE} · мягкие фильтры: {'да' if C.PUMP_SOFT else 'нет'}\n"
-        f"Порог: {C.PUMP_MOVE_5M_PCT:g}%/5м, {C.PUMP_MOVE_15M_PCT:g}%/15м"
-        f"{f', ⚡{C.PUMP_MOVE_3M_PCT:g}%/3м' if C.PUMP_MOVE_3M_PCT > 0 else ''} · объём ×{C.PUMP_VOL_X:g} · "
-        f"оборот ≥{C.PUMP_MIN_TURNOVER_USDT / 1e6:g}M{'' if C.PUMP_MAX_TURNOVER_USDT >= 1e10 else ' до ' + format(C.PUMP_MAX_TURNOVER_USDT / 1e6, 'g') + 'M'}"
-        f"{' · порог по размеру: да' if C.PUMP_SIZE_SCALE else ''}\n"
-        f"Фильтр тренда 1ч: {'жёсткий' if C.PUMP_TREND_HARD else 'мягкий'} · безубыток при +{C.PUMP_BE_AT_R:g}R\n"
+        f"🧬 Версия v11.0 · вход: {st} · TradFi: {'исключён' if C.EXCLUDE_TRADFI else 'включён'}\n"
+        f"🚀 <b>PUMP</b> (LONG): скор ≥{C.PUMP_MIN_SCORE} · {C.PUMP_MOVE_5M_PCT:g}%/5м · {C.PUMP_MOVE_15M_PCT:g}%/15м · "
+        f"{C.PUMP_MOVE_3M_PCT:g}%/3м · объём ×{C.PUMP_VOL_X:g}\n"
+        f"🩸 <b>DUMP</b> (SHORT): скор ≥{C.DUMP_MIN_SCORE} · {C.DUMP_MOVE_5M_PCT:g}%/5м · {C.DUMP_MOVE_15M_PCT:g}%/15м · "
+        f"{C.DUMP_MOVE_3M_PCT:g}%/3м · объём ×{C.DUMP_VOL_X:g} · срок {C.DUMP_EXPIRE_CANDLES * 5} мин\n"
+        f"Детектор: {'вкл' if C.USE_PUMP_DETECTOR else 'выкл'} · оборот ≥{C.PUMP_MIN_TURNOVER_USDT / 1e6:g}M"
+        f"{' · порог по размеру: да' if C.PUMP_SIZE_SCALE else ''} · тень-сигналы: {'да' if C.SHADOW_ENABLED else 'нет'}\n"
+        f"Безубыток при +{C.PUMP_BE_AT_R:g}R · трейл после TP1: {C.PUMP_TRAIL_EARLY_R:g}R от пика\n"
         f"Скан {C.PUMP_SCAN_INTERVAL_SECONDS} с · cooldown {C.PUMP_COOLDOWN_SECONDS // 60} мин · "
         f"макс. {C.PUMP_MAX_ALERTS_PER_HOUR}/час · пауза после {C.PUMP_PAUSE_AFTER_SL} SL\n"
         f"Контекст: тейкеры+L/S {'да' if C.PUMP_USE_CTX else 'нет'} · ликвидации "
@@ -1464,8 +1561,8 @@ async def cmd_pd_clear(update, context):
         with db.tx() as conn:
             if mode == "all":
                 for t in ("signal_msgs", "signal_feat"):
-                    conn.execute(f"DELETE FROM {t} WHERE tf=?", (TF,))
-                conn.execute("DELETE FROM signals WHERE tf=?", (TF,))
+                    conn.execute(f"DELETE FROM {t} WHERE tf IN (?,?)", (TF, SHADOW_TF))
+                conn.execute("DELETE FROM signals WHERE tf IN (?,?)", (TF, SHADOW_TF))
             else:
                 cutoff = int(time.time()) - int(mode) * 86400
                 for t in ("signal_msgs", "signal_feat"):
@@ -1539,6 +1636,8 @@ def register(app):
     app.add_handler(CommandHandler("pd_detail", cmd_pd_detail))
     app.add_handler(CommandHandler("pd_backtest", cmd_pd_backtest))
     app.add_handler(CommandHandler("pd_why", cmd_pd_why))
+    app.add_handler(CommandHandler("pd_cmp", cmd_pd_cmp))
+    app.add_handler(CommandHandler("pd_shadow", cmd_pd_shadow))
     app.add_handler(CommandHandler("pd_clear", cmd_pd_clear))
     app.add_handler(CommandHandler("pd_wipe", cmd_pd_wipe))
     from telegram.ext import MessageHandler, filters
