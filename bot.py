@@ -57,11 +57,13 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
     await update.message.reply_text(
-        "🤖 <b>Nozik</b> · v10.0\n"
+        "🤖 <b>Nozik</b> · v11.0\n"
         "Pump/Dump детектор\n\n"
         "🔍 /pd_scan — проверить рынок\n"
         "🎯 /pd_check SYMBOL — разбор монеты\n"
-        "📊 /report · /pd_stats — статистика\n"
+        "📊 /report · /pd_stats · /pd_detail — статистика\n"
+        "🌓 /pd_shadow — реальные vs «теневые» сигналы (работает ли скор)\n"
+        "🧪 /pd_cmp — сравнить стили входа · /pd_backtest [flag|limit|market]\n"
         "⚙️ /settings — текущие настройки (меняются в config.py)\n\n"
         "Сигнал приходит с графиком; подсказки по SL/TP и итог — ответом на него (сигнал закреплён).",
         reply_markup=MAIN_MENU, parse_mode="HTML",

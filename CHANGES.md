@@ -1,3 +1,51 @@
+# v11.0 (2026-12-15) — PUMP va DUMP alohida algoritmlar, "flag" kirish, yangi ball
+
+## Nima uchun (v10 skrinshotlari + kod tahlili)
+1. **Ball "sifat" emas, "qizish" o'lchagichi edi.** Hajm, 5m/15m harakat, OI, breakout, taker, stakan, 3 birja tasdig'i —
+   hammasi harakat KECH bo'lganda birga o'sadi. PIEVERSE: ×21 hajm, lekin narx atigi +2.3% (hajm katta, siljish kichik =
+   sotuvchilar yutib turibdi) -> ball 99 -> kirgach MFE 0.0R, 10 daqiqada SL. Hech bir versiyada (v8.5, v9.1, v10) ball
+   natijani ajratmagan (90+ guruh 80-89 dan yaxshi emas).
+2. **LIMIT-pullback kirish "teskari tanlov" (adverse selection) yaratadi.** Limit faqat narx tushganda to'ladi. Kuchli impuls
+   (yuqori ball) odatda orqaga qaytmaydi -> "missed" (statistikaga kirmaydi). To'ladiganlari — impuls so'nganlari. Past ballli,
+   sust pumplar esa limitga tushib qaytadi. Natija: ball oshgani sari FILL bo'lganlar yomonlashadi. Dumplar ham sayoz
+   bounce qiladi -> ko'proq "missed" -> shortlar kam.
+3. Xarajat: risk 1.8% da har savdoga -0.14R ketadi (v8.5: gross +7.7R, xarajat 6.7R). Min risk 2.0%, max cost 0.13R.
+4. Pump va dump bir xil chegara/ball/kirish bilan baholanardi. Dump bounce'lari boshqacha, asosiy xavf — short-sqviz.
+
+## Yangi
+- **ENTRY_STYLE="flag" (standart):** impuls -> PAUZA/bounce (pump: >=2 sham, dump: >=1 sham) -> pauza chegarasi sinishi bilan
+  BOZOR narxida kirish. Pichoqni ushlamaymiz: kirish faqat pauza ushlab qolgandan keyin. SL = pauza ekstremumi orqasida.
+  Impuls hali davom etsa, pauza juda uzoq/chuqur bo'lsa yoki sinish "qochib ketgan" bo'lsa — kirilmaydi.
+  Eski uslublar saqlangan: "limit" (v10), "market" (v9) — `/pd_backtest limit`, `/pd_cmp` bilan solishtiring.
+- **signals/algo_pump.py** va **signals/algo_dump.py** — har biri o'z `pre()` (qat'iy shartlar) va `score()` (ball) ga ega:
+  - PUMP: siqilishdan chiqish, 6s breakout, OI o'sishi, funding qizimagan, olomon hali LONGda emas, sutkada erta bosqich,
+    pauzada hajm so'nishi. Rad: sutkada +60%, funding >= +0.20%.
+  - DUMP: sutkada oldin o'sib endi sinayotgan coin ("fade") bonus; sutkada -18% dan ko'p tushgan — jarima, -40% — rad;
+    funding <= -0.12% (shortlar gavjum, sqviz) — rad; funding musbat = LONGlar gavjum — bonus; sutkalik minimumga yaqin — jarima.
+  - Dump uchun trigger yengilroq (1.7%/5m, 2.7%/15m, 1.4%/3m, hajm x2.2), kuzatish muddati 45 daqiqa, "затух" 3 sham.
+- **Ball qayta yozildi (30 dan boshlanadi):** harakat/hajm bonusi kichik va cheklangan; CHARCHASH jarimalari: hajm x10+ da
+  siljish kichik (yutilish) -10, cho'qqida uzun soya, ext/ATR/1s EMA dan uzoqlik, sutkalik o'sish. Yangi chegara:
+  PUMP_MIN_SCORE=58, DUMP_MIN_SCORE=54 (eski 75 bilan solishtirib bo'lmaydi). Daraja: A+ 80, A 70, B 60, C 50.
+- **Trigger impuls o'lchamiga qarab** (pauzadan keyin 5m/15m siljish kichrayib qolgani uchun): prefilter ham, evaluate ham
+  oxirgi 3/5/15 daqiqadagi MAKSIMAL siljishni o'lchaydi.
+- **Soya (shadow) rejim:** chegaradan 14 ball past signallar YUBORILMAYDI, jim kuzatiladi (tf='pdsh', soatiga <=8).
+  `/pd_shadow` — real va soya natijasi, ball oraliqlari va LONG/SHORT bo'yicha. Ball haqiqatan ishlayaptimi — shu yerda ko'rinadi.
+- `/pd_cmp` — flag/limit/market uslublari bir xil tarixda; `/pd_backtest [flag|limit|market] [SYMBOL]`; backtest endi LONG/SHORT
+  alohida ko'rsatadi, har tomon o'z muddati/stale qoidasi bilan.
+- Yangi ko'rsatkichlar `/features` ga yoziladi: day_chg, eff (harakat%/hajm×), depth, stretch, compress, pause_vr, chase.
+- Tickerdan sutkalik o'zgarish (price24hPcnt) va 24s min/max olinadi.
+
+## O'zgargan sozlamalar
+PUMP_MIN_SCORE 75->58 (yangi shkala), PUMP_MIN_RISK_PCT 1.8->2.0, PUMP_MAX_RISK_PCT 6->5, PUMP_MAX_COST_R 0.14->0.13,
+PUMP_TP3_MIN_SCORE 80->72, PUMP_PRE_SCORE_SLACK 30->18. Ishlatilmaydigan bo'lib qoldi: PUMP_SOFT, PUMP_STRICT, PUMP_MIN_PULLBACK.
+
+## Sinov va ogohlantirish
+Sintetik shamlar bilan: flag/limit/market, pump/dump, rad etish holatlari, charchash jarimasi, soya yozuvi, DB oqimi
+(record/evaluate_pending/shadow_text), backtest, formatlar (`tests/`). Jonli Bybit/Telegramda SINALMAGAN.
+Winrate/foyda kafolat emas. Toza statistika uchun `/pd_clear all yes`, 3-5 kundan keyin `/pd_shadow`, `/pd_detail`, `/features`.
+Skrinshotda 68 ballli signal o'tgan, zipdagi chegara esa 75 edi — Render'dagi kod/config zipdan farq qilgan bo'lishi mumkin;
+v11 ni to'liq deploy qilib `/settings` da "v11.0" ko'rinishini tekshiring.
+
 # v10.0 (2026-12-13)
 
 **Standart kirish: `market`** — pump/dump aniqlangan zahoti hozirgi narxda (limit kutilmaydi), skan 30 s. LIMIT-pullback rejimi saqlangan: `PUMP_ENTRY_MODE = "pullback"`.

@@ -1,5 +1,5 @@
 """
-Nozik Bot v10.0 (Pullback Edition) - Configuration
+Nozik Bot v11.0 (Pump/Dump alohida algoritmlar) - Configuration
 Barcha maxfiy kalitlar Render.com Environment Variables orqali beriladi.
 BTC filtri o'chirilgan, vaqt cheklovi yo'q.
 """
@@ -61,10 +61,10 @@ PUMP_MAX_CANDIDATES = 25
 PUMP_MOVE_5M_PCT = 2.0  
 PUMP_MOVE_15M_PCT = 3.0  
 PUMP_MAX_EXT_PCT = 10.0  
-PUMP_MAX_RISK_PCT = 6.0  
+PUMP_MAX_RISK_PCT = 5.0  
 
 # 3. BALL TIZIMI (Qat'iy)
-PUMP_MIN_SCORE = 75  
+PUMP_MIN_SCORE = 58   # v11: yangi ball shkalasi (sifat, "qizish" emas) — eski 75 bilan solishtirib bo'lmaydi
 PUMP_STRICT = _b("PUMP_STRICT", "1")     
 PUMP_SOFT = True  
 
@@ -80,7 +80,7 @@ PUMP_SL_ATR = 0.8
 # Kuchli impuls uchun TP3
 PUMP_TP3_ENABLED = _b("PUMP_TP3_ENABLED", "1")
 PUMP_TP3_RR = 3.0                        
-PUMP_TP3_MIN_SCORE = 80  
+PUMP_TP3_MIN_SCORE = 72  
 PUMP_TP3_VOL_X = 4.0                     
 # v10.1: TP3 dan keyin qoldiq (30%) YOPILMAYDI — "begunok": SL TP2 ga o'tadi va narxdan PUMP_RUN_TRAIL_R (R) orqada suriladi.
 PUMP_RUNNER = True
@@ -108,7 +108,7 @@ PUMP_ALLOW_REVERSAL = False
 PUMP_REQUIRE_TREND_DATA = False  
 PUMP_MIN_PULLBACK = 0.0  
 PUMP_BREAKOUT_HOURS = 6                  # 5m diapazon chegarasi (soat) - breakout tekshiruvi uchun                 
-PUMP_MAX_COST_R = 0.14  
+PUMP_MAX_COST_R = 0.13  
 
 PUMP_MIN_WINDOW_TURNOVER_USDT = 100000   
 PUMP_BASE_MINUTES = 240
@@ -139,17 +139,78 @@ TRADFI_EXTRA = []
 
 # Kirish: "market" = pump/dump aniqlangan zahoti hozirgi narxda (standart); "pullback" = impuls cho'qqisidan PUMP_PB_FRAC*impuls orqaga qaytishda LIMIT; "market" = eski (hozirgi narx).
 # Narx PUMP_PB_WAIT_MIN daqiqada limitga tushmasa yoki limitga tushmay TP1 ga ketib qolsa signal 'missed' (statistikaga kirmaydi).
-PUMP_ENTRY_MODE = "pullback"
+PUMP_ENTRY_MODE = "pullback"   # v11: faqat ENTRY_STYLE="limit" bo'lganda ishlatiladi
 PUMP_PB_FRAC = 0.30
 PUMP_PB_WAIT_MIN = 15
 # SL: cho'qqidan PUMP_SL_IMP_FRAC*impuls pastda (dump uchun yuqorida) + PUMP_SL_ATR*ATR. Minimal risk (xarajat R ga yeb qo'ymasin).
 PUMP_SL_IMP_FRAC = 0.80          # pullback rejimi uchun
 PUMP_SL_IMP_FRAC_MKT = 0.55      # market rejimi uchun (kirish cho'qqiga yaqin — SL yaqinroq)
 # Birinchi o'tishda (qo'shimcha ma'lumotsiz) ball chegarasi shuncha past; to'liq chegara boyitilgan o'tishda
-PUMP_PRE_SCORE_SLACK = 30
 # /pd_backtest: tarixda OI/stakan/taker yo'qligi uchun ball chegarasi shuncha past
-PUMP_BT_SCORE_SLACK = 15
-PUMP_MIN_RISK_PCT = 1.8
+PUMP_MIN_RISK_PCT = 2.0
+
+
+# =====================================================================
+# v11.0: PUMP va DUMP — ALOHIDA ALGORITMLAR (signals/algo_pump.py, signals/algo_dump.py)
+# =====================================================================
+# Kirish uslubi:
+#   "flag"   = (STANDART) impuls -> PAUZA/orqaga qaytish -> pauza chegarasi sinishi bilan BOZOR narxida kirish.
+#              Limit "pichoqni ushlash" emas: kirish faqat pauza ushlab qolgandan KEYIN. SL = pauza ekstremumi orqasida.
+#   "limit"  = v10 (impuls cho'qqisidan PUMP_PB_FRAC orqaga qaytishga LIMIT)
+#   "market" = v9 (aniqlangan zahoti bozor narxida)
+ENTRY_STYLE = "flag"
+
+# --- FLAG kirish parametrlari (pump / dump alohida) ---
+PUMP_FLAG_MIN_PAUSE = 2          # impuls cho'qqisidan keyin kamida shuncha YOPILGAN 1m sham (pauza)
+DUMP_FLAG_MIN_PAUSE = 1          # dump tezroq: 1 sham yetadi
+PUMP_FLAG_MAX_PAUSE = 10         # pauza shundan uzoq cho'zilsa impuls eskirgan hisoblanadi
+DUMP_FLAG_MAX_PAUSE = 8
+PUMP_FLAG_MIN_DEPTH = 0.04       # pauza chuqurligi (impuls ulushi) — pastki chegara (ball uchun, rad emas)
+DUMP_FLAG_MIN_DEPTH = 0.03
+PUMP_FLAG_MAX_DEPTH = 0.50       # chuqurroq orqaga qaytish = impuls buzilgan -> rad
+DUMP_FLAG_MAX_DEPTH = 0.45       # dump bounce'lari sayoz: chuqur bounce = xavfli
+PUMP_FLAG_TRIG_N = 2             # pauzaning oxirgi N ta shamining cho'qqisi (dump: tubi) sinishi = trigger
+DUMP_FLAG_TRIG_N = 1
+PUMP_FLAG_MAX_CHASE = 0.25       # trigger darajasidan impulsning shuncha ulushidan ortiq uzoqlashgan bo'lsa — kech
+DUMP_FLAG_MAX_CHASE = 0.30
+
+# --- DUMP trigger va filtrlari (pumpdan ALOHIDA; dump kamroq uchragani uchun biroz yengilroq) ---
+DUMP_MOVE_3M_PCT = 1.4
+DUMP_MOVE_5M_PCT = 1.7
+DUMP_MOVE_15M_PCT = 2.7
+DUMP_VOL_X = 2.2
+DUMP_FAST_VOL_X = 3.0
+DUMP_MAX_EXT_PCT = 11.0
+DUMP_MIN_ATR_MULT = 1.0
+DUMP_MIN_PRESSURE = 0.15
+DUMP_SL_ATR = 0.7
+DUMP_MIN_RISK_PCT = 2.0
+DUMP_MAX_RISK_PCT = 5.0
+DUMP_MIN_SCORE = 54              # pump 58 dan biroz past: shortlar ko'proq o'tsin (ball sifati shu bilan nazorat qilinadi)
+# Dump tezroq hal bo'ladi: kuzatish muddati qisqaroq
+DUMP_EXPIRE_CANDLES = 9          # 5m sham (45 daqiqa)
+DUMP_STALE_CANDLES = 3
+DUMP_STALE_MIN_MFE_R = 0.25
+
+# --- Kontekst chegaralari ---
+PUMP_DAY_SOFT = 25.0             # sutkada shuncha % dan ko'p o'sgan coin — pumpda kech (ball jarimasi)
+PUMP_DAY_HARD = 60.0             # undan ko'p — rad
+DUMP_DAY_FADE = 12.0             # sutkada +12% dan ko'p o'sib endi sinayotgan coin — "fade" (ball bonusi)
+DUMP_DAY_SOFT = -18.0            # sutkada allaqachon shunchalik tushgan — dumpda kech (jarima)
+DUMP_DAY_HARD = -40.0            # undan ko'p tushgan — rad (bounce xavfi)
+PUMP_FUNDING_HARD = 0.20         # funding % (ortiqcha uzun pozitsiya) — pumpni rad
+DUMP_FUNDING_HARD = -0.12        # funding % (ortiqcha short) — dumpni rad (squeeze)
+
+# --- Ball: shkala va chegaralar ---
+PUMP_PRE_SCORE_SLACK = 18        # kontekst (OI/stakan/taker/boshqa birjalar) hali yo'q bosqichda chegara shuncha past
+PUMP_BT_SCORE_SLACK = 14
+
+# --- Soya (shadow) rejim: chegaradan biroz past signallar YUBORILMAYDI, lekin jim kuzatiladi (tf='pdsh') ---
+# /pd_shadow: ball oshgani sari natija yaxshilanyaptimi — haqiqiy ma'lumot bilan ko'rsatadi.
+SHADOW_ENABLED = _b("SHADOW_ENABLED", "1")
+SHADOW_BAND = 14                 # chegaradan shuncha past ballgacha
+SHADOW_MAX_PER_HOUR = 8
+SHADOW_MAX_OPEN = 14
 
 # =====================================================================
 # Tizim sozlamalari
