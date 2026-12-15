@@ -148,7 +148,11 @@ def evaluate_pending(get_klines_fn, tf: str, interval: str, expire_candles: int,
             long_ = side == "LONG"
             mfe = float(mfe or 0.0)
             mae = float(mae or 0.0)
-
+            # v11: dump tezroq hal bo'ladi — SHORT uchun alohida muddat va "затух" qoidasi
+            _short = side == "SHORT"
+            exp_base = int(getattr(C, "DUMP_EXPIRE_CANDLES", expire_candles)) if _short else expire_candles
+            stale_c = int(getattr(C, "DUMP_STALE_CANDLES", stale_candles)) if _short else stale_candles
+            stale_m = float(getattr(C, "DUMP_STALE_MIN_MFE_R", stale_min_mfe)) if _short else stale_min_mfe
 
             for x in c:
                 if x[0] <= checked: continue
@@ -176,14 +180,14 @@ def evaluate_pending(get_klines_fn, tf: str, interval: str, expire_candles: int,
                 if status: break
                 
                 exp_n = (C.PUMP_RUN_EXPIRE_CANDLES if (three and C.PUMP_RUNNER and int(hit1) >= 3)
-                         else expire_candles)
+                         else exp_base)
                 if n >= exp_n:
                     status = "expired"
                     gross = (sim.expire_gross3(side, entry, sl, rr1, rr2, hit1, x[4]) if three
                              else sim.expire_gross(side, entry, sl, rr1, hit1, x[4]))
                     break
                     
-                if stale_candles and n >= stale_candles and not hit1 and mfe < stale_min_mfe:
+                if stale_c and n >= stale_c and not hit1 and mfe < stale_m:
                     status = "stale"
                     gross = sim.expire_gross(side, entry, sl, rr1, False, x[4])
                     break
@@ -372,8 +376,9 @@ def breakdown_text(tf: str) -> str:
 
     def score_block(r):
         s = r[1]
-        return "90+" if s >= 90 else ("80–89" if s >= 80 else ("70–79" if s >= 70 else "<70"))
-    block("⭐ По баллу", score_block, ["<70", "70–79", "80–89", "90+"])
+        return ("80+" if s >= 80 else ("70–79" if s >= 70 else ("60–69" if s >= 60 else
+                ("50–59" if s >= 50 else "<50"))))
+    block("⭐ По баллу", score_block, ["<50", "50–59", "60–69", "70–79", "80+"])
     block("↕️ По стороне", lambda r: r[2], ["LONG", "SHORT"])
 
     with_mfe = [r for r in rows if r[5] is not None]
@@ -401,4 +406,39 @@ def breakdown_text(tf: str) -> str:
 
     if n < 30:
         out.append("⚠️ Выборка мала — это ориентир, не вывод.")
+    return "\n".join(out)
+
+
+def shadow_text(real_tf: str = "pump", shadow_tf: str = "pdsh") -> str:
+    """/pd_shadow: REAL (yuborilgan) va SOYA (chegaradan past, yuborilmagan) signallar natijasi — ball oshgani sari
+    natija yaxshilanyaptimi? Bu savolga katta namunada javob beradi."""
+    with db.tx() as conn:
+        rows = conn.execute(
+            "SELECT tf, score, side, result_r FROM signals WHERE tf IN (?,?) AND status!='open' "
+            "AND status!='wait' AND result_r IS NOT NULL", (real_tf, shadow_tf)).fetchall()
+    if len(rows) < 6:
+        return (f"🌓 Пока мало закрытых сделок ({len(rows)}). «Теневые» сигналы (чуть ниже порога скора) копятся молча — "
+                "через 1–2 дня здесь будет картина.")
+
+    def line(name, rs):
+        n = len(rs)
+        if not n:
+            return f"• {name}: —"
+        v = [r[3] for r in rs]
+        wins = sum(1 for x in v if x > 0)
+        return f"• {name}: {n} сд · {wins / n * 100:.0f}% · {sum(v):+.1f}R (ср. {sum(v) / n:+.2f}R)"
+
+    out = ["🌓 Реальные vs «теневые» сигналы (после издержек)", ""]
+    out.append(line("реальные", [r for r in rows if r[0] == real_tf]))
+    out.append(line("теневые (ниже порога)", [r for r in rows if r[0] == shadow_tf]))
+    out += ["", "⭐ Все вместе по скору:"]
+    for lo, hi, nm in ((0, 50, "<50"), (50, 60, "50–59"), (60, 70, "60–69"), (70, 80, "70–79"), (80, 101, "80+")):
+        out.append(line(nm, [r for r in rows if lo <= r[1] < hi]))
+    out += ["", "↕️ По стороне (все):"]
+    for sd in ("LONG", "SHORT"):
+        out.append(line(sd, [r for r in rows if r[2] == sd]))
+    out += ["", "Если высокие баллы лучше низких — шкала работает. Если теневые лучше реальных — порог скора слишком высокий "
+                "(снижайте PUMP_MIN_SCORE / DUMP_MIN_SCORE)."]
+    if len(rows) < 40:
+        out.append("⚠️ Выборка мала — ориентир, не вывод.")
     return "\n".join(out)

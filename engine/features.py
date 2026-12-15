@@ -27,7 +27,8 @@ _READY = False
 
 PUMP_KEYS = ["score", "vol_x", "peak_x", "ch5", "ch15", "oi_chg", "ext", "retr", "pressure", "breakout",
              "btc_conflict", "corr", "resid", "funding", "spread", "ob_share", "taker", "crowd", "liq_with",
-             "move_atr", "risk_pct", "has_tp3"]
+             "move_atr", "risk_pct", "has_tp3",
+             "day_chg", "eff", "depth", "stretch", "compress", "pause_vr", "chase", "imp_pct", "pause_n"]
 
 LABELS = {
     "score": "скор", "vol_x": "объём ×", "peak_x": "пик объёма ×", "ch5": "движение 5м %", "ch15": "движение 15м %",
@@ -35,6 +36,9 @@ LABELS = {
     "btc_conflict": "против BTC", "corr": "corr BTC", "resid": "своё движение %", "funding": "funding %",
     "spread": "спред %", "ob_share": "стакан", "taker": "тейкеры", "crowd": "L/S толпа", "liq_with": "ликвидации $",
     "move_atr": "движение/ATR", "risk_pct": "риск %", "has_tp3": "есть TP3", "hour": "час (UTC)", "long": "LONG",
+    "day_chg": "за сутки %", "eff": "эффективность (движение%/объём×)", "depth": "глубина паузы", "stretch": "отрыв от 1ч EMA (ATR)",
+    "compress": "сжатие до импульса", "pause_vr": "объём паузы / импульса", "chase": "убежало от границы",
+    "imp_pct": "импульс %", "pause_n": "пауза (мин)",
 }
 
 
