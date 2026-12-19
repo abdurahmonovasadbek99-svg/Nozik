@@ -12,12 +12,13 @@ class Tracker:
     def __init__(self):
         os.makedirs(C.DATA_DIR, exist_ok=True)
         self.path = os.path.join(C.DATA_DIR, "state.json")
-        self.s = {"active": None, "trades": [], "msgs": [], "cooldown": {}, "last_report": ""}
+        self.s = {"active": None, "trades": [], "msgs": [], "cooldown": {}, "last_report": "", "subs": []}
         try:
             with open(self.path) as f:
                 self.s.update(json.load(f))
         except Exception:
             pass
+        self.s["msgs"] = [m for m in self.s["msgs"] if isinstance(m, list)]
 
     def save(self):
         tmp = self.path + ".tmp"
@@ -33,21 +34,19 @@ class Tracker:
         return self.s["cooldown"].get(sym, 0) > time.time()
 
     async def open(self, tg, t, text):
-        t["msgids"] = []
-        mid = await tg.send(text)
-        t["msg_id"] = mid
-        if mid:
-            t["msgids"].append(mid)
-            self.s["msgs"].append(mid)
+        ids = await tg.send(text)
+        t["msg_ids"] = dict(ids)                       # {chat: message_id} - reply uchun
+        t["msgids"] = [[c, m] for c, m in ids.items()]  # tozalash uchun
+        self.s["msgs"].extend(t["msgids"])
         self.s["active"] = t
         self.s["cooldown"][t["symbol"]] = time.time() + C.COOLDOWN_MIN * 60
         self.save()
 
     async def _reply(self, tg, t, text):
-        mid = await tg.send(text, reply_to=t.get("msg_id"))
-        if mid:
-            t["msgids"].append(mid)
-            self.s["msgs"].append(mid)
+        ids = await tg.send(text, reply_to=t.get("msg_ids"))
+        for c, m in ids.items():
+            t["msgids"].append([c, m])
+            self.s["msgs"].append([c, m])
 
     async def _close(self, tg, t, result, price):
         d = 1 if t["side"] == "PUMP" else -1
@@ -62,7 +61,7 @@ class Tracker:
                  pnl_pct=round(pnl, 3), pnl_lev=round((pnl - C.FEE_PCT) * C.LEVERAGE, 2),
                  dur_s=int(time.time() - t["opened"]))
         await self._reply(tg, t, cards.close_reply(t))
-        self.s["trades"].append({k: v for k, v in t.items() if k != "msgids"})
+        self.s["trades"].append({k: v for k, v in t.items() if k not in ("msgids", "msg_ids")})
         self.s["trades"] = self.s["trades"][-500:]
         self.s["active"] = None
         self.save()
@@ -119,10 +118,10 @@ class Tracker:
         if C.CLEAN_CHAT:
             keep = set()
             if self.s["active"]:
-                keep = set(self.s["active"].get("msgids", []))
-            for mid in self.s["msgs"]:
-                if mid not in keep:
-                    await tg.delete(mid)
+                keep = {tuple(x) for x in self.s["active"].get("msgids", [])}
+            for chat, mid in self.s["msgs"]:
+                if (chat, mid) not in keep:
+                    await tg.delete(chat, mid)
                     await asyncio.sleep(0.05)
-            self.s["msgs"] = [m for m in self.s["msgs"] if m in keep]
+            self.s["msgs"] = [m for m in self.s["msgs"] if tuple(m) in keep]
         self.save()

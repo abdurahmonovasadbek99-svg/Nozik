@@ -106,6 +106,7 @@ async def report_loop(tr, tg):
 async def main():
     async with aiohttp.ClientSession() as session:
         bn, ex, tg, tr = Binance(session), Exchanges(session), Telegram(session), Tracker()
+        tg.subs = tr.s["subs"]          # obunachilar tracker holati bilan saqlanadi
 
         async def health(_):
             return web.json_response({
@@ -121,10 +122,11 @@ async def main():
         await web.TCPSite(runner, "0.0.0.0", C.PORT).start()
         log.info("Server :%s ishga tushdi", C.PORT)
 
-        await tg.send("🤖 <b>Pump/Dump бот запущен</b>\nBinance Futures · режим сигналов · OI включён")
+        await tg.send("🤖 <b>Pump/Dump бот запущен</b>\nBinance Futures · режим сигналов · OI включён",
+                      to=C.CHAT_IDS)
         await asyncio.gather(
             bn.run_ws(), bn.run_funding(), ex.run(),
-            scan_loop(bn, ex, tr, tg), tr.monitor(bn, tg), report_loop(tr, tg),
+            scan_loop(bn, ex, tr, tg), tr.monitor(bn, tg), report_loop(tr, tg), tg.poll(tr.save),
         )
 
 

@@ -9,6 +9,10 @@ def _l(n, d): return [float(x) for x in os.getenv(n, d).split(",")]
 # ---- Telegram ----
 BOT_TOKEN = os.getenv("BOT_TOKEN", "")
 CHAT_ID = os.getenv("CHAT_ID", "")
+# Bir nechta admin: CHAT_ID=111,222  (birinchisi - asosiy admin)
+CHAT_IDS = [x.strip() for x in CHAT_ID.split(",") if x.strip()]
+# Ixtiyoriy: foydalanuvchi /start KOD yozib o'zi obuna bo'ladi
+ACCESS_CODE = os.getenv("ACCESS_CODE", "").strip()
 
 # ---- Server / saqlash ----
 PORT = _i("PORT", 10000)
