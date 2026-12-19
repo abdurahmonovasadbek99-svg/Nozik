@@ -1,0 +1,117 @@
+"""Pump/Dump signal boti — Binance Futures. Python 3.11.9"""
+import asyncio
+import logging
+import time
+from datetime import timedelta
+
+import aiohttp
+from aiohttp import web
+
+import cards
+import config as C
+import strategy
+from feeds import Binance, Exchanges
+from tg import Telegram
+from tracker import Tracker
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+log = logging.getLogger("main")
+
+
+async def scan_loop(bn, ex, tr, tg):
+    while True:
+        await asyncio.sleep(C.SCAN_INTERVAL)
+        try:
+            if tr.active or time.time() - bn.last_msg > 15:
+                continue
+
+            cands = []
+            for sym, ser in list(bn.series.items()):
+                if bn.qvol.get(sym, 0) < C.MIN_VOL_24H or tr.in_cooldown(sym):
+                    continue
+                m3 = ser.change(180)
+                if m3 is None:
+                    continue
+                if m3 >= C.PRE_MOVE:
+                    cands.append(("PUMP", sym, m3))
+                elif m3 <= -C.PRE_MOVE:
+                    cands.append(("DUMP", sym, m3))
+            cands.sort(key=lambda x: -abs(x[2]))
+            cands = cands[:C.MAX_CANDIDATES]
+            if not cands:
+                continue
+
+            klines = await asyncio.gather(*[bn.klines(s) for _, s, _ in cands])
+            best = None
+            for (side, sym, m3), kl in zip(cands, klines):
+                if not kl:
+                    continue
+                price = bn.price[sym]
+                sig = strategy.analyze(side, kl, price)
+                if not sig:
+                    continue
+                cmp = ex.compare(sym, side, m3, price)
+                bonus = min(cmp["confirms"], 2) * 4 + (4 if cmp["lag"] else 0)
+                bonus -= 6 if cmp["opposite"] else 0
+                sig["score"] = round(max(0, min(100, sig["score"] + bonus)), 1)
+                if sig["score"] >= C.MIN_SCORE and (best is None or sig["score"] > best[0]["score"]):
+                    best = (sig, sym, cmp)
+
+            if best:
+                sig, sym, cmp = best
+                t = {
+                    "symbol": sym, "side": sig["side"], "entry": sig["price"],
+                    "sl0": sig["sl"], "sl": sig["sl"], "sl_pct": sig["sl_pct"],
+                    "tps": sig["tps"], "tp_pct": sig["tp_pct"], "tp_hit": 0,
+                    "score": sig["score"], "move5": sig["move5"], "vol_ratio": sig["vol_ratio"],
+                    "rsi": sig["rsi"], "ext": sig["ext"], "streak": sig["streak"],
+                    "confirms": cmp["confirms"], "opened": time.time(), "mfe": 0.0, "mae": 0.0,
+                }
+                text = cards.signal_card(t, cmp, bn.funding.get(sym))
+                await tr.open(tg, t, text)
+                log.info("SIGNAL %s %s score=%s", sig["side"], sym, sig["score"])
+        except Exception:
+            log.exception("scan xato")
+
+
+async def report_loop(tr, tg):
+    h, m = map(int, C.REPORT_TIME.split(":"))
+    while True:
+        now = cards.local_now()
+        target = now.replace(hour=h, minute=m, second=0, microsecond=0)
+        if target <= now:
+            target += timedelta(days=1)
+        await asyncio.sleep((target - now).total_seconds())
+        try:
+            await tr.send_report(tg)
+        except Exception:
+            log.exception("hisobot xato")
+
+
+async def main():
+    async with aiohttp.ClientSession() as session:
+        bn, ex, tg, tr = Binance(session), Exchanges(session), Telegram(session), Tracker()
+
+        async def health(_):
+            return web.json_response({
+                "status": "ok", "ws_age_s": round(time.time() - bn.last_msg, 1),
+                "symbols": len(bn.series), "active": (tr.active or {}).get("symbol"),
+                "exchanges": ex.ok})
+
+        app = web.Application()
+        app.router.add_get("/", health)
+        app.router.add_get("/health", health)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        await web.TCPSite(runner, "0.0.0.0", C.PORT).start()
+        log.info("Server :%s ishga tushdi", C.PORT)
+
+        await tg.send("🤖 <b>Pump/Dump bot ishga tushdi</b>\nBinance Futures · signal rejimi")
+        await asyncio.gather(
+            bn.run_ws(), bn.run_funding(), ex.run(),
+            scan_loop(bn, ex, tr, tg), tr.monitor(bn, tg), report_loop(tr, tg),
+        )
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
