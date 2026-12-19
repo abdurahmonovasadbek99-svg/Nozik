@@ -55,5 +55,17 @@ TP_SPLIT = _l("TP_SPLIT", "0.4,0.3,0.3")     # TP1/TP2/TP3 da yopiladigan ulush
 MAX_TRADE_MIN = _i("MAX_TRADE_MIN", 45)      # vaqt tugasa yopiladi
 
 # ---- Birjalarni solishtirish ----
-COMPARE_EXCHANGES = os.getenv("COMPARE_EXCHANGES", "bybit,okx").split(",")
+COMPARE_EXCHANGES = os.getenv("COMPARE_EXCHANGES", "bybit,okx,gate").split(",")
 EXCH_POLL = _f("EXCH_POLL", 6)
+
+# ---- Open Interest (OI) ----
+OI_UP = _f("OI_UP", 1.0)            # 15 daqiqada OI shundan ko'p o'sса - tasdiq
+OI_DOWN = _f("OI_DOWN", 2.0)        # OI shundan ko'p tushsa - jarima
+OI_BONUS = _f("OI_BONUS", 6)
+OI_PENALTY = _f("OI_PENALTY", 6)
+
+EX_NAMES = {"bybit": "Bybit", "okx": "OKX", "gate": "Gate"}
+
+# ---- Binance ulushi (boshqa birjalarda hajm ko'p bo'lsa) ----
+BN_SHARE_MIN = _f("BN_SHARE_MIN", 25)        # Binance ulushi shundan past bo'lsa ogohlantirish
+BN_SHARE_PENALTY = _f("BN_SHARE_PENALTY", 8) # va ball shuncha kamayadi (100 = deyarli o'tkazib yuboradi)

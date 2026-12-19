@@ -1,25 +1,24 @@
 # Pump/Dump Signal Bot — Binance Futures
 
-Python **3.11.9** · faqat `aiohttp` · signal rejimi (avto-savdo yo'q).
+Python **3.11.9** · только `aiohttp` · режим сигналов (без автоторговли).
 
-## Nima qiladi
-- **PUMP (LONG)** va **DUMP (SHORT)** — ikki alohida mantiq (`strategy.py`)
-- Binance Futures WebSocket (`!miniTicker@arr`) + 1m shamlar
-- **Birjalarni solishtirish**: Bybit va OKX bilan 3 daqiqalik harakat, Binance "orqada qolgan"mi
-- Bir vaqtda **1 ta signal**, eng kuchli nomzod tanlanadi
-- TP/SL/trailing xabarlari signalga **reply** bo'lib keladi
-- **Kunlik hisobot** (23:55, UTC+5) + zaif tomonlar tahlili, keyin chat tozalanadi
+## Что делает
+- **PUMP (LONG)** и **DUMP (SHORT)** — две отдельные логики (`strategy.py`)
+- Binance Futures WebSocket + 1m свечи
+- **Open Interest (OI)**: рост OI вместе с движением цены подтверждает сигнал (+баллы), падение OI — штраф
+- **Сравнение бирж**: Bybit и OKX, отстаёт ли Binance
+- Один сигнал одновременно, выбирается сильнейший кандидат
+- TP/SL/трейлинг приходят **ответом** на сигнал
+- **Дневной отчёт** в 23:55 (UTC+5) с разбором слабых мест, затем чат очищается
 
-## Render'ga qo'yish
-1. Fayllarni GitHub repoga yuklang
-2. Render → New → Blueprint (render.yaml avtomatik o'qiladi) yoki Web Service
-3. Environment: `BOT_TOKEN`, `CHAT_ID`
-4. Region: **Frankfurt** (AQSH regioni Binance'ni bloklaydi — 451 xato)
-5. cron-job.org orqali `https://<nom>.onrender.com/health` ni har 10 daqiqada ping qiling
+## Render
+- Build: `pip install -r requirements.txt`
+- Start: `python main.py`
+- Environment: `BOT_TOKEN`, `CHAT_ID`
+- Регион: Frankfurt или Singapore (из США Binance блокирует)
 
-## Sozlamalar (Environment)
-`MIN_VOL_24H` · `MIN_SCORE` · `PUMP_MOVE` · `DUMP_MOVE` · `VOL_RATIO` · `SL_MIN_L/SL_MAX_L` ·
-`SL_MIN_S/SL_MAX_S` · `TPS_PUMP` · `TPS_DUMP` · `LEVERAGE` · `REPORT_TIME` · `CLEAN_CHAT`
+## Настройки (Environment)
+`MIN_VOL_24H` · `MIN_SCORE` · `PUMP_MOVE` · `DUMP_MOVE` · `VOL_RATIO` · `OI_UP` · `OI_DOWN` ·
+`OI_BONUS` · `OI_PENALTY` · `LEVERAGE` · `REPORT_TIME` · `CLEAN_CHAT`
 
-Eslatma: Render bepul tarifida disk vaqtinchalik — qayta deploy'da statistika o'chadi.
-Bu moliyaviy maslahat emas; avval kichik summada sinab ko'ring.
+Не является финансовой рекомендацией. Сначала тестируйте на малой сумме.

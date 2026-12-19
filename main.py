@@ -42,18 +42,33 @@ async def scan_loop(bn, ex, tr, tg):
                 continue
 
             klines = await asyncio.gather(*[bn.klines(s) for _, s, _ in cands])
-            best = None
+            passed = []
             for (side, sym, m3), kl in zip(cands, klines):
                 if not kl:
                     continue
                 price = bn.price[sym]
                 sig = strategy.analyze(side, kl, price)
-                if not sig:
-                    continue
-                cmp = ex.compare(sym, side, m3, price)
+                if sig:
+                    passed.append((sig, sym, m3, price))
+            if not passed:
+                continue
+
+            # OI faqat strategiyadan o'tgan nomzodlar uchun so'raladi (limitni tejash)
+            ois = await asyncio.gather(*[bn.oi(sym) for _, sym, _, _ in passed])
+            best = None
+            for (sig, sym, m3, price), oi in zip(passed, ois):
+                cmp = ex.compare(sym, sig["side"], m3, price, bn.qvol.get(sym, 0.0))
                 bonus = min(cmp["confirms"], 2) * 4 + (4 if cmp["lag"] else 0)
                 bonus -= 6 if cmp["opposite"] else 0
+                if 0 < cmp["bn_share"] < C.BN_SHARE_MIN:
+                    bonus -= C.BN_SHARE_PENALTY          # likvidlik asosan boshqa birjalarda
+                if oi:
+                    if oi["chg15"] >= C.OI_UP:
+                        bonus += C.OI_BONUS
+                    elif oi["chg15"] <= -C.OI_DOWN:
+                        bonus -= C.OI_PENALTY
                 sig["score"] = round(max(0, min(100, sig["score"] + bonus)), 1)
+                sig["oi"] = oi
                 if sig["score"] >= C.MIN_SCORE and (best is None or sig["score"] > best[0]["score"]):
                     best = (sig, sym, cmp)
 
@@ -65,7 +80,7 @@ async def scan_loop(bn, ex, tr, tg):
                     "tps": sig["tps"], "tp_pct": sig["tp_pct"], "tp_hit": 0,
                     "score": sig["score"], "move5": sig["move5"], "vol_ratio": sig["vol_ratio"],
                     "rsi": sig["rsi"], "ext": sig["ext"], "streak": sig["streak"],
-                    "confirms": cmp["confirms"], "opened": time.time(), "mfe": 0.0, "mae": 0.0,
+                    "confirms": cmp["confirms"], "oi": sig.get("oi"), "opened": time.time(), "mfe": 0.0, "mae": 0.0,
                 }
                 text = cards.signal_card(t, cmp, bn.funding.get(sym))
                 await tr.open(tg, t, text)
@@ -106,7 +121,7 @@ async def main():
         await web.TCPSite(runner, "0.0.0.0", C.PORT).start()
         log.info("Server :%s ishga tushdi", C.PORT)
 
-        await tg.send("🤖 <b>Pump/Dump bot ishga tushdi</b>\nBinance Futures · signal rejimi")
+        await tg.send("🤖 <b>Pump/Dump бот запущен</b>\nBinance Futures · режим сигналов · OI включён")
         await asyncio.gather(
             bn.run_ws(), bn.run_funding(), ex.run(),
             scan_loop(bn, ex, tr, tg), tr.monitor(bn, tg), report_loop(tr, tg),

@@ -106,6 +106,34 @@ class Binance:
             log.debug("klines xato %s: %s", symbol, e)
             return None
 
+    async def oi(self, symbol):
+        """Open Interest: joriy qiymat va ~5m / ~15m o'zgarishi (%)."""
+        t = aiohttp.ClientTimeout(total=6)
+
+        async def get(url, params):
+            async with self.session.get(url, params=params, timeout=t) as r:
+                return await r.json() if r.status == 200 else None
+
+        try:
+            hist, cur = await asyncio.gather(
+                get(f"{C.BINANCE_REST}/futures/data/openInterestHist",
+                    {"symbol": symbol, "period": "5m", "limit": 4}),
+                get(f"{C.BINANCE_REST}/fapi/v1/openInterest", {"symbol": symbol}),
+            )
+            if not hist or not cur or len(hist) < 4:
+                return None
+            now = float(cur["openInterest"])
+            h = [float(x["sumOpenInterest"]) for x in hist]
+            if h[-1] <= 0 or h[-3] <= 0:
+                return None
+            price = self.price.get(symbol)
+            value = now * price if price else float(hist[-1]["sumOpenInterestValue"])
+            return {"chg5": (now / h[-1] - 1) * 100, "chg15": (now / h[-3] - 1) * 100,
+                    "value": value}
+        except Exception as e:
+            log.debug("OI xato %s: %s", symbol, e)
+            return None
+
     async def run_funding(self):
         url = f"{C.BINANCE_REST}/fapi/v1/premiumIndex"
         while True:
@@ -125,6 +153,7 @@ class Exchanges:
     def __init__(self, session):
         self.session = session
         self.series = {n: {} for n in C.COMPARE_EXCHANGES}
+        self.vol = {n: {} for n in C.COMPARE_EXCHANGES}      # 24s hajm, USDT
         self.ok = {n: False for n in C.COMPARE_EXCHANGES}
 
     def _add(self, name, sym, price):
@@ -141,6 +170,7 @@ class Exchanges:
         for it in j["result"]["list"]:
             if it["symbol"].endswith("USDT"):
                 self._add("bybit", it["symbol"], float(it["lastPrice"]))
+                self.vol["bybit"][it["symbol"]] = float(it.get("turnover24h") or 0)
 
     async def _okx(self):
         url = "https://www.okx.com/api/v5/market/tickers"
@@ -150,10 +180,23 @@ class Exchanges:
         for it in j["data"]:
             if it["instId"].endswith("-USDT-SWAP"):
                 sym = it["instId"].replace("-SWAP", "").replace("-", "")
-                self._add("okx", sym, float(it["last"]))
+                last = float(it["last"])
+                self._add("okx", sym, last)
+                # OKX perpetual: volCcy24h - bazaviy coin miqdori, USDT ga ko'paytiramiz
+                self.vol["okx"][sym] = float(it.get("volCcy24h") or 0) * last
+
+    async def _gate(self):
+        url = "https://api.gateio.ws/api/v4/futures/usdt/tickers"
+        async with self.session.get(url, timeout=aiohttp.ClientTimeout(total=8)) as r:
+            j = await r.json()
+        for it in j:
+            sym = it["contract"].replace("_", "")
+            if sym.endswith("USDT"):
+                self._add("gate", sym, float(it["last"]))
+                self.vol["gate"][sym] = float(it.get("volume_24h_quote") or 0)
 
     async def run(self):
-        fns = {"bybit": self._bybit, "okx": self._okx}
+        fns = {"bybit": self._bybit, "okx": self._okx, "gate": self._gate}
         while True:
             for name in C.COMPARE_EXCHANGES:
                 fn = fns.get(name)
@@ -167,10 +210,11 @@ class Exchanges:
                     log.debug("%s xato: %s", name, e)
             await asyncio.sleep(C.EXCH_POLL)
 
-    def compare(self, symbol, side, bn_move, bn_price):
+    def compare(self, symbol, side, bn_move, bn_price, bn_vol=0.0):
         """Binance harakatini boshqa birjalar bilan solishtiradi."""
         d = 1 if side == "PUMP" else -1
-        rows = [("Binance", bn_move, bn_price, None)]
+        rows = [("Binance", bn_move, bn_price, None, bn_vol)]
+        total_vol = bn_vol
         confirms = 0
         opposite = 0
         lead_gap = 0.0
@@ -178,7 +222,7 @@ class Exchanges:
             ser = self.series.get(name, {}).get(symbol)
             last = ser.last() if ser else None
             if not ser or not last or time.time() - last[0] > 30:
-                rows.append((name.capitalize() if name != "okx" else "OKX", None, None, None))
+                rows.append((C.EX_NAMES.get(name, name), None, None, None, None))
                 continue
             mv = ser.change(180)
             px = last[1]
@@ -192,6 +236,11 @@ class Exchanges:
                     opposite += 1
             gap = d * (px / bn_price - 1) * 100     # >0: boshqa birja "oldinda"
             lead_gap = max(lead_gap, gap)
-            rows.append((name.capitalize() if name != "okx" else "OKX", mv, px, conf))
+            vol = self.vol.get(name, {}).get(symbol)
+            if vol:
+                total_vol += vol
+            rows.append((C.EX_NAMES.get(name, name), mv, px, conf, vol))
         return {"rows": rows, "confirms": confirms, "opposite": opposite,
-                "lag": lead_gap if lead_gap >= 0.3 else 0.0}
+                "lag": lead_gap if lead_gap >= 0.3 else 0.0,
+                "total_vol": total_vol,
+                "bn_share": (bn_vol / total_vol * 100) if total_vol > 0 else 0.0}
