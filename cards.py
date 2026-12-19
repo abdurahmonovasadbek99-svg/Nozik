@@ -43,9 +43,18 @@ def money(v):
 
 
 def oi_lines(side, oi):
-    if not oi:
-        return ["• данные OI недоступны"]
-    L = [f"• OI: <b>{pc(oi['chg15'])}</b> за ~15м · {pc(oi['chg5'])} за ~5м · {money(oi['value'])}"]
+    if not oi or (oi.get("value") is None and oi.get("chg15") is None):
+        why = f" ({oi['err'][:60]})" if oi and oi.get("err") else ""
+        return [f"• данные OI недоступны{why}"]
+    if oi.get("chg15") is None:
+        return [f"• OI сейчас: {money(oi['value'])} · динамика недоступна"
+                + (f" ({oi['err'][:50]})" if oi.get("err") else "")]
+    val = f" · {money(oi['value'])}" if oi.get("value") else ""
+    src = oi.get("src", "Binance")
+    tag = "OI" if src == "Binance" else f"OI ({src})"
+    L = [f"• {tag}: <b>{pc(oi['chg15'])}</b> за ~15м · {pc(oi['chg5'])} за ~5м{val}"]
+    if src != "Binance":
+        L.append(f"• Binance OI недоступен — данные с {src}")
     up = oi["chg15"] >= C.OI_UP
     down = oi["chg15"] <= -C.OI_DOWN
     if side == "PUMP":
@@ -144,7 +153,7 @@ def _stat(trs):
 
 def _oi15(t):
     o = t.get("oi")
-    return o["chg15"] if o else None
+    return o.get("chg15") if o else None
 
 
 def daily_report(trades):
@@ -221,3 +230,58 @@ def daily_report(trades):
     L += [LINE, "🔧 <b>Слабые места</b>"]
     L += [f"• {x}" for x in tips] if tips else ["• Явных слабостей нет — настройки не меняйте."]
     return "\n".join(L)
+
+
+def status_card(i):
+    ok = i["ws_age"] < 15
+    ex = " · ".join(f"{C.EX_NAMES.get(n, n)} {'✅' if v else '❌'}" for n, v in i["ex"].items())
+    L = ["📊 <b>Статус бота</b>", LINE,
+         f"🔌 Binance WS: {'✅' if ok else '❌'} ({i['ws_age']:.1f} с) · монет: {i['symbols']}",
+         f"🔀 {ex}", LINE]
+    t = i["active"]
+    if t:
+        d = 1 if t["side"] == "PUMP" else -1
+        side = "🟢 LONG" if d == 1 else "🔴 SHORT"
+        L.append(f"🎯 Активный сигнал: {side} <b>#{coin(t['symbol'])}</b>")
+        L.append(f"Вход: <code>{fp(t['entry'])}</code> · TP: {t['tp_hit']}/{len(t['tps'])}")
+        if i["price"]:
+            g = d * (i["price"] / t["entry"] - 1) * 100
+            L.append(f"Сейчас: <code>{fp(i['price'])}</code> · {pc(g)} (x{C.LEVERAGE}: {pc(g * C.LEVERAGE)})")
+    else:
+        L.append("🎯 Активного сигнала нет — сканирую рынок")
+    L += [LINE, f"⚙️ Мин. объём {money(C.MIN_VOL_24H)} · MIN_SCORE {C.MIN_SCORE:g}",
+          f"🕒 {local_now():%H:%M:%S}"]
+    return "\n".join(L)
+
+
+def stats_card(today, alltime):
+    L = ["📈 <b>Статистика</b>", LINE]
+    for title, trs in (("Сегодня", today), (f"Всего (последние {len(alltime)})", alltime)):
+        if not trs:
+            L.append(f"<b>{title}</b>: сделок нет")
+            continue
+        n, w, wr, tot = _stat(trs)
+        L.append(f"<b>{title}</b>: {n} шт · ✅ {w} · ❌ {n - w} · винрейт {wr:.0f}% · {tot:+.1f}%")
+        for side, label in (("PUMP", "🟢 LONG"), ("DUMP", "🔴 SHORT")):
+            s = [t for t in trs if t["side"] == side]
+            if s:
+                a, b, r, tt = _stat(s)
+                L.append(f"   {label}: {a} шт · {r:.0f}% · {tt:+.1f}%")
+    L.append(f"(x{C.LEVERAGE}, с комиссией)")
+    return "\n".join(L)
+
+
+def settings_card():
+    return "\n".join([
+        "⚙️ <b>Текущие настройки</b>", LINE,
+        f"Мин. объём 24ч: {money(C.MIN_VOL_24H)} · MIN_SCORE: {C.MIN_SCORE:g}",
+        f"🟢 PUMP: движение ≥{C.PUMP_MOVE:g}% (макс {C.PUMP_MAX:g}%) · стоп {C.SL_MIN_L:g}–{C.SL_MAX_L:g}%",
+        f"🔴 DUMP: движение ≥{C.DUMP_MOVE:g}% (макс {C.DUMP_MAX:g}%) · стоп {C.SL_MIN_S:g}–{C.SL_MAX_S:g}%",
+        f"Объём ×{C.VOL_RATIO:g} · TP LONG {'/'.join(f'{x:g}' for x in C.TPS_PUMP)}% · "
+        f"TP SHORT {'/'.join(f'{x:g}' for x in C.TPS_DUMP)}%",
+        f"OI: рост ≥{C.OI_UP:g}% (+{C.OI_BONUS:g}) · падение ≥{C.OI_DOWN:g}% (−{C.OI_PENALTY:g})",
+        f"Доля Binance ≥{C.BN_SHARE_MIN:g}% (иначе −{C.BN_SHARE_PENALTY:g})",
+        f"Плечо x{C.LEVERAGE} · пауза по монете {C.COOLDOWN_MIN} мин · таймаут {C.MAX_TRADE_MIN} мин",
+        f"Отчёт в {C.REPORT_TIME} (UTC+{C.TZ_OFFSET})", LINE,
+        "Меняются в Render → Environment.",
+    ])

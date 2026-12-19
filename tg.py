@@ -8,6 +8,22 @@ import config as C
 
 log = logging.getLogger("tg")
 
+# Doimiy pastki menyu (eski bot tugmalarini almashtiradi)
+KEYBOARD = {
+    "keyboard": [
+        [{"text": "📊 Статус"}, {"text": "📈 Статистика"}],
+        [{"text": "📅 Отчёт"}, {"text": "⚙️ Настройки"}],
+    ],
+    "resize_keyboard": True,
+    "is_persistent": True,
+}
+BUTTONS = {
+    "📊 Статус": "status", "📈 Статистика": "stats", "📅 Отчёт": "report", "⚙️ Настройки": "settings",
+    # eski bot tugmalari - bosilsa menyu yangilanadi
+    "🔍 Сканирование": "status", "📊 Отчёт": "report",
+}
+COMMANDS = {"/status": "status", "/stats": "stats", "/report": "report", "/settings": "settings"}
+
 
 class Telegram:
     def __init__(self, session):
@@ -15,6 +31,7 @@ class Telegram:
         self.api = f"https://api.telegram.org/bot{C.BOT_TOKEN}"
         self.subs = []          # obunachilar (tracker holati bilan umumiy ro'yxat)
         self.offset = 0
+        self.ctx = {}           # menyu tugmalari uchun matn beruvchi funksiyalar
 
     # ---------- qabul qiluvchilar ----------
     def recipients(self):
@@ -25,9 +42,11 @@ class Telegram:
         return out
 
     # ---------- yuborish ----------
-    async def _send_one(self, chat, text, reply_to=None):
+    async def _send_one(self, chat, text, reply_to=None, markup=None):
         data = {"chat_id": chat, "text": text, "parse_mode": "HTML",
                 "disable_web_page_preview": True}
+        if markup:
+            data["reply_markup"] = markup
         if reply_to:
             data["reply_to_message_id"] = reply_to
             data["allow_sending_without_reply"] = True
@@ -48,13 +67,13 @@ class Telegram:
                 await asyncio.sleep(1)
         return None
 
-    async def send(self, text, reply_to=None, to=None):
+    async def send(self, text, reply_to=None, to=None, markup=None):
         """Hammaga (yoki `to` ro'yxatiga) yuboradi. Qaytaradi: {chat_id: message_id}."""
         chats = to if to is not None else self.recipients()
         if not C.BOT_TOKEN or not chats:
             print("\n[TELEGRAM dry-run]\n" + text + "\n")
             return {}
-        res = await asyncio.gather(*[self._send_one(c, text, (reply_to or {}).get(c)) for c in chats])
+        res = await asyncio.gather(*[self._send_one(c, text, (reply_to or {}).get(c), markup) for c in chats])
         return {c: m for c, m in zip(chats, res) if m}
 
     async def delete(self, chat, mid):
@@ -103,19 +122,32 @@ class Telegram:
         who = msg.get("from", {})
         name = ("@" + who["username"]) if who.get("username") else who.get("first_name", "?")
 
-        async def say(text, to=chat):
-            await self._send_one(to, text)
+        async def say(text, to=chat, kb=False):
+            await self._send_one(to, text, markup=KEYBOARD if kb else None)
+
+        allowed = admin or chat in self.subs
+        action = BUTTONS.get(msg["text"].strip()) or COMMANDS.get(cmd)
+        if action or cmd == "/menu":
+            if not allowed:
+                await say(f"🔒 Бот закрытый. Ваш ID: <code>{chat}</code>")
+            elif action == "settings" and not admin:
+                await say("⚙️ Настройки доступны только администратору.", kb=True)
+            elif action:
+                await say(self.ctx[action](), kb=True)
+            else:
+                await say("Меню обновлено ✅", kb=True)
+            return
 
         if cmd == "/id":
             await say(f"Ваш ID: <code>{chat}</code>")
 
         elif cmd == "/start":
             if admin or chat in self.subs:
-                await say("✅ Вы подписаны на сигналы Pump/Dump.\n/stop — отписаться")
+                await say("✅ Вы подписаны на сигналы Pump/Dump.\n/stop — отписаться", kb=True)
             elif C.ACCESS_CODE and args and args[0] == C.ACCESS_CODE:
                 self.subs.append(chat)
                 save()
-                await say("✅ Доступ открыт! Вы будете получать сигналы и отчёты.\n/stop — отписаться")
+                await say("✅ Доступ открыт! Вы будете получать сигналы и отчёты.\n/stop — отписаться", kb=True)
                 for a in C.CHAT_IDS:
                     await say(f"👤 Новый подписчик: {name} · <code>{chat}</code>", to=a)
             else:
@@ -140,7 +172,7 @@ class Telegram:
                 self.subs.append(uid)
                 save()
                 await say(f"✅ Добавлен: <code>{uid}</code>")
-                await say("✅ Вам открыт доступ к сигналам Pump/Dump.", to=uid)
+                await say("✅ Вам открыт доступ к сигналам Pump/Dump.", to=uid, kb=True)
             else:
                 await say("Укажите числовой ID: <code>/add 123456789</code> (или он уже в списке).")
 
@@ -151,6 +183,10 @@ class Telegram:
                 await say(f"🗑 Удалён: <code>{args[0]}</code>")
             else:
                 await say("Такого ID нет среди подписчиков.")
+
+        elif cmd == "/oi" and admin:
+            sym = args[0] if args else "BTCUSDT"
+            await say(await self.ctx["oi"](sym))
 
         elif cmd == "/subs" and admin:
             txt = "👥 <b>Админы</b>: " + ", ".join(C.CHAT_IDS)

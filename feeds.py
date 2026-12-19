@@ -106,33 +106,103 @@ class Binance:
             log.debug("klines xato %s: %s", symbol, e)
             return None
 
-    async def oi(self, symbol):
-        """Open Interest: joriy qiymat va ~5m / ~15m o'zgarishi (%)."""
-        t = aiohttp.ClientTimeout(total=6)
-
-        async def get(url, params):
-            async with self.session.get(url, params=params, timeout=t) as r:
-                return await r.json() if r.status == 200 else None
-
+    async def _get(self, url, params):
         try:
-            hist, cur = await asyncio.gather(
-                get(f"{C.BINANCE_REST}/futures/data/openInterestHist",
-                    {"symbol": symbol, "period": "5m", "limit": 4}),
-                get(f"{C.BINANCE_REST}/fapi/v1/openInterest", {"symbol": symbol}),
-            )
-            if not hist or not cur or len(hist) < 4:
-                return None
-            now = float(cur["openInterest"])
-            h = [float(x["sumOpenInterest"]) for x in hist]
-            if h[-1] <= 0 or h[-3] <= 0:
-                return None
-            price = self.price.get(symbol)
-            value = now * price if price else float(hist[-1]["sumOpenInterestValue"])
-            return {"chg5": (now / h[-1] - 1) * 100, "chg15": (now / h[-3] - 1) * 100,
-                    "value": value}
+            async with self.session.get(url, params=params,
+                                        timeout=aiohttp.ClientTimeout(total=6)) as r:
+                if r.status == 200:
+                    return await r.json(content_type=None), None
+                body = (await r.text())[:100].replace("\n", " ")
+                return None, f"HTTP {r.status} {body}"
         except Exception as e:
-            log.debug("OI xato %s: %s", symbol, e)
-            return None
+            return None, f"{type(e).__name__}: {e}"
+
+    async def _oi_binance(self, symbol):
+        out = {"chg5": None, "chg15": None, "value": None, "err": None, "src": "Binance"}
+        if time.time() < getattr(self, "oi_block_until", 0):
+            out["err"] = "Binance OI vaqtincha o'chirilgan (limit)"
+            return out
+        (hist, herr), (cur, cerr) = await asyncio.gather(
+            self._get(f"{C.BINANCE_REST}/futures/data/openInterestHist",
+                      {"symbol": symbol, "period": "5m", "limit": 4}),
+            self._get(f"{C.BINANCE_REST}/fapi/v1/openInterest", {"symbol": symbol}),
+        )
+        for e in (herr, cerr):
+            if e and ("429" in e or "418" in e):
+                self.oi_block_until = time.time() + 60      # limitni buzmaslik uchun 1 daqiqa pauza
+        try:
+            price = self.price.get(symbol)
+            if cur and "openInterest" in cur:
+                now = float(cur["openInterest"])
+                out["value"] = now * price if price else None
+            else:
+                out["err"] = cerr or "joriy OI kelmadi"
+                return out
+            if not hist:
+                out["err"] = herr or "Binance tarixni bermadi (bo'sh javob)"
+                return out
+            h = [float(x["sumOpenInterest"]) for x in hist]
+            if len(h) >= 3 and h[-1] > 0 and h[-3] > 0:
+                out["chg5"] = (now / h[-1] - 1) * 100
+                out["chg15"] = (now / h[-3] - 1) * 100
+            else:
+                out["err"] = f"tarix juda qisqa ({len(h)} nuqta)"
+        except Exception as e:
+            out["err"] = f"{type(e).__name__}: {e}"
+        return out
+
+    async def _oi_bybit(self, symbol):
+        j, err = await self._get("https://api.bybit.com/v5/market/open-interest",
+                                 {"category": "linear", "symbol": symbol,
+                                  "intervalTime": "5min", "limit": 5})
+        if not j:
+            return None, err
+        lst = (j.get("result") or {}).get("list") or []
+        h = [float(x["openInterest"]) for x in reversed(lst)]      # eskidan yangiga
+        if len(h) < 4 or h[-1] <= 0 or h[-2] <= 0 or h[-4] <= 0:
+            return None, "Bybit tarixi qisqa/bo'sh"
+        price = self.price.get(symbol)
+        return {"chg5": (h[-1] / h[-2] - 1) * 100, "chg15": (h[-1] / h[-4] - 1) * 100,
+                "value": h[-1] * price if price else None}, None
+
+    async def _oi_gate(self, symbol):
+        j, err = await self._get("https://api.gateio.ws/api/v4/futures/usdt/contract_stats",
+                                 {"contract": symbol[:-4] + "_USDT", "interval": "5m", "limit": 5})
+        if not j or not isinstance(j, list):
+            return None, err or "Gate javobi bo'sh"
+        j = sorted(j, key=lambda x: x.get("time", 0))
+        h = [float(x["open_interest"]) for x in j]
+        if len(h) < 4 or h[-1] <= 0 or h[-2] <= 0 or h[-4] <= 0:
+            return None, "Gate tarixi qisqa/bo'sh"
+        usd = j[-1].get("open_interest_usd")
+        return {"chg5": (h[-1] / h[-2] - 1) * 100, "chg15": (h[-1] / h[-4] - 1) * 100,
+                "value": float(usd) if usd else None}, None
+
+    async def oi(self, symbol):
+        """OI: avval Binance, bo'lmasa Bybit/Gate (OI_FALLBACK). Natijada manba ("src") ko'rsatiladi."""
+        out = await self._oi_binance(symbol)
+        if out["chg15"] is not None:
+            return out
+        binance_err = out["err"]
+        log.warning("Binance OI %s: %s", symbol, binance_err)
+        fns = {"bybit": ("Bybit", self._oi_bybit), "gate": ("Gate", self._oi_gate)}
+        errs = []
+        for name in C.OI_FALLBACK:
+            if name not in fns:
+                continue
+            label, fn = fns[name]
+            try:
+                res, err = await fn(symbol)
+            except Exception as e:
+                res, err = None, f"{type(e).__name__}: {e}"
+            if res:
+                res.update(err=None, src=label, binance_err=binance_err)
+                if res["value"] is None:
+                    res["value"] = out["value"]
+                return res
+            errs.append(f"{label}: {err}")
+        out["err"] = "; ".join([f"Binance: {binance_err}"] + errs)
+        return out
 
     async def run_funding(self):
         url = f"{C.BINANCE_REST}/fapi/v1/premiumIndex"

@@ -73,3 +73,6 @@ EX_NAMES = {"bybit": "Bybit", "okx": "OKX", "gate": "Gate"}
 # ---- Binance ulushi (boshqa birjalarda hajm ko'p bo'lsa) ----
 BN_SHARE_MIN = _f("BN_SHARE_MIN", 25)        # Binance ulushi shundan past bo'lsa ogohlantirish
 BN_SHARE_PENALTY = _f("BN_SHARE_PENALTY", 8) # va ball shuncha kamayadi (100 = deyarli o'tkazib yuboradi)
+
+# OI zaxira manbalari: Binance OI bermasa, shu birjalardan olinadi (tartib bilan)
+OI_FALLBACK = [x.strip() for x in os.getenv("OI_FALLBACK", "bybit,gate").split(",") if x.strip()]

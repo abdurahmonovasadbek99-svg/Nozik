@@ -11,7 +11,7 @@ import cards
 import config as C
 import strategy
 from feeds import Binance, Exchanges
-from tg import Telegram
+from tg import KEYBOARD, Telegram
 from tracker import Tracker
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -62,7 +62,7 @@ async def scan_loop(bn, ex, tr, tg):
                 bonus -= 6 if cmp["opposite"] else 0
                 if 0 < cmp["bn_share"] < C.BN_SHARE_MIN:
                     bonus -= C.BN_SHARE_PENALTY          # likvidlik asosan boshqa birjalarda
-                if oi:
+                if oi and oi.get("chg15") is not None:
                     if oi["chg15"] >= C.OI_UP:
                         bonus += C.OI_BONUS
                     elif oi["chg15"] <= -C.OI_DOWN:
@@ -108,6 +108,33 @@ async def main():
         bn, ex, tg, tr = Binance(session), Exchanges(session), Telegram(session), Tracker()
         tg.subs = tr.s["subs"]          # obunachilar tracker holati bilan saqlanadi
 
+        def status_info():
+            a = tr.active
+            return {"ws_age": time.time() - bn.last_msg, "symbols": len(bn.series), "ex": ex.ok,
+                    "active": a, "price": bn.price.get(a["symbol"]) if a else None}
+
+        async def oi_diag(sym):
+            sym = sym.upper()
+            sym = sym if sym.endswith("USDT") else sym + "USDT"
+            o = await bn.oi(sym)
+            L = [f"🔎 <b>OI диагностика</b> · {sym}"]
+            L.append(f"Текущий OI: {cards.money(o['value']) if o['value'] else '—'}")
+            if o["chg15"] is not None:
+                L.append(f"Изменение: {o['chg5']:+.2f}% (~5м) · {o['chg15']:+.2f}% (~15м)")
+            L.append(f"Источник: {o.get('src', 'Binance')}")
+            if o.get("binance_err"):
+                L.append(f"Binance: {o['binance_err']}")
+            L.append(f"Ошибка: {o['err']}" if o["err"] else "✅ OI работает")
+            return "\n".join(L)
+
+        tg.ctx = {
+            "oi": oi_diag,
+            "status": lambda: cards.status_card(status_info()),
+            "stats": lambda: cards.stats_card(tr.today_trades(), tr.s["trades"]),
+            "report": lambda: cards.daily_report(tr.today_trades()),
+            "settings": cards.settings_card,
+        }
+
         async def health(_):
             return web.json_response({
                 "status": "ok", "ws_age_s": round(time.time() - bn.last_msg, 1),
@@ -123,7 +150,7 @@ async def main():
         log.info("Server :%s ishga tushdi", C.PORT)
 
         await tg.send("🤖 <b>Pump/Dump бот запущен</b>\nBinance Futures · режим сигналов · OI включён",
-                      to=C.CHAT_IDS)
+                      to=C.CHAT_IDS, markup=KEYBOARD)
         await asyncio.gather(
             bn.run_ws(), bn.run_funding(), ex.run(),
             scan_loop(bn, ex, tr, tg), tr.monitor(bn, tg), report_loop(tr, tg), tg.poll(tr.save),
