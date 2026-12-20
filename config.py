@@ -29,34 +29,37 @@ WS_URLS = [
 ]
 
 # ---- Filtrlar (foizlar % da) ----
-MIN_VOL_24H = _f("MIN_VOL_24H", 5_000_000)   # sutkalik hajm, USDT
-SCAN_INTERVAL = _f("SCAN_INTERVAL", 4)       # soniya
-PRE_MOVE = _f("PRE_MOVE", 1.8)               # 3 daqiqada nomzod bo'lish chegarasi
-MAX_CANDIDATES = _i("MAX_CANDIDATES", 8)
-VOL_RATIO = _f("VOL_RATIO", 3.0)             # hajm o'rtachadan necha baravar
-MIN_SCORE = _f("MIN_SCORE", 70)
-COOLDOWN_MIN = _i("COOLDOWN_MIN", 30)        # bir coin uchun qayta signal
+MIN_VOL_24H = _f("MIN_VOL_24H", 3_000_000)   # sutkalik hajm, USDT
+SCAN_INTERVAL = _f("SCAN_INTERVAL", 3)       # soniya
+PRE_MOVE = _f("PRE_MOVE", 1.2)               # 3 daqiqada nomzod bo'lish chegarasi
+PRE_MOVE_1M = _f("PRE_MOVE_1M", 0.7)         # 1 daqiqada nomzod bo'lish chegarasi (erta ushlash)
+MAX_CANDIDATES = _i("MAX_CANDIDATES", 12)
+VOL_RATIO = _f("VOL_RATIO", 2.5)             # hajm o'rtachadan necha baravar
+MIN_SCORE = _f("MIN_SCORE", 62)
+COOLDOWN_MIN = _i("COOLDOWN_MIN", 20)        # bir coin uchun qayta signal
 MAX_ACTIVE = 1                               # bir vaqtda faqat 1 ta signal
+EXT_MAX = _f("EXT_MAX", 5.0)                 # EMA20 dan maksimal uzoqlik (%): undan ko'p - kech
 
 # ---- PUMP (LONG) mantig'i ----
-PUMP_MOVE = _f("PUMP_MOVE", 3.0)             # 5 ta shamda minimal ko'tarilish
-PUMP_MAX = _f("PUMP_MAX", 12.0)              # undan ko'p bo'lsa - kech
-SL_MIN_L = _f("SL_MIN_L", 1.2)
-SL_MAX_L = _f("SL_MAX_L", 2.2)
-TPS_PUMP = _l("TPS_PUMP", "2,4,7")
+PUMP_MOVE = _f("PUMP_MOVE", 2.0)             # 5 ta shamda minimal ko'tarilish
+IMP_MOVE = _f("IMP_MOVE", 1.3)               # yoki 2 ta 1m shamda (erta impuls)
+PUMP_MAX = _f("PUMP_MAX", 6.0)               # undan ko'p bo'lsa - kech
+SL_MIN_L = _f("SL_MIN_L", 1.1)
+SL_MAX_L = _f("SL_MAX_L", 2.0)
 
 # ---- DUMP (SHORT) mantig'i ----
-DUMP_MOVE = _f("DUMP_MOVE", 3.0)
-DUMP_MAX = _f("DUMP_MAX", 12.0)
-SL_MIN_S = _f("SL_MIN_S", 1.5)               # short'da stop kengroq (soyalar uchun)
-SL_MAX_S = _f("SL_MAX_S", 2.6)
-TPS_DUMP = _l("TPS_DUMP", "2,4,7")
+DUMP_MOVE = _f("DUMP_MOVE", 2.0)
+DUMP_MAX = _f("DUMP_MAX", 6.0)
+SL_MIN_S = _f("SL_MIN_S", 1.3)               # short'da stop kengroq (soyalar uchun)
+SL_MAX_S = _f("SL_MAX_S", 2.2)
+
+# ---- Chiqish profillari (exits.py): LIVE_PROFILE - signalda ko'rsatiladigan, qolganlari nazariy ----
+LIVE_PROFILE = os.getenv("LIVE_PROFILE", "B").strip().upper()
 
 # ---- Savdo hisobi ----
 LEVERAGE = _i("LEVERAGE", 10)
 FEE_PCT = _f("FEE_PCT", 0.08)                # kirish+chiqish taker komissiyasi
-TP_SPLIT = _l("TP_SPLIT", "0.4,0.3,0.3")     # TP1/TP2/TP3 da yopiladigan ulush
-MAX_TRADE_MIN = _i("MAX_TRADE_MIN", 45)      # vaqt tugasa yopiladi
+MAX_TRADE_MIN = _i("MAX_TRADE_MIN", 25)      # vaqt tugasa yopiladi
 
 # ---- Birjalarni solishtirish ----
 COMPARE_EXCHANGES = os.getenv("COMPARE_EXCHANGES", "bybit,okx,gate").split(",")

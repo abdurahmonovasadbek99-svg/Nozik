@@ -2,6 +2,7 @@
 from datetime import datetime, timedelta, timezone
 
 import config as C
+import exits
 
 LINE = "━━━━━━━━━━━━━━━━"
 RES_RU = {"SL": "Стоп", "TRAIL": "Трейл", "TP3": "TP3", "TIMEOUT": "Таймаут"}
@@ -92,7 +93,8 @@ def signal_card(t, cmp, funding):
     L += [
         LINE,
         "📊 <b>Анализ</b>",
-        f"• Движение (5м): <b>{pc(t['move5'])}</b>",
+        f"• Режим: <b>{'⚡ 1м-импульс (ранний вход)' if t.get('mode') == '1m' else '5м-импульс'}</b>",
+        f"• Движение: 5м <b>{pc(t['move5'])}</b> · 2×1м {pc(t.get('move2', 0))}",
         f"• Объём: <b>×{t['vol_ratio']}</b> от среднего",
         f"• RSI: {t['rsi']:.0f} · расстояние до EMA20: {pc(t['ext'])}",
         f"• {level} пробито ✅ · свечей подряд: {t['streak']}/3",
@@ -127,11 +129,21 @@ def signal_card(t, cmp, funding):
 
 def tp_reply(t, i):
     pct = t["tp_pct"][i]
-    note = {0: "Стоп → <b>в безубыток</b> (на цену входа)",
-            1: "Стоп → поднят до <b>TP1</b>",
-            2: "Все цели выполнены 🏆"}[i]
+    pf = exits.PROFILES[t.get("live", exits.live_name())]
+    if i + 1 >= len(pf["tps"]) and sum(pf["split"]) >= 0.999:
+        note = "Все цели выполнены 🏆"
+    else:
+        note = f"Стоп → <b>{pf['sl_after'][i]:+.1f}%</b> от входа"
+        if pf["trail"]:
+            note += " · остаток ведёт трейлинг"
     return (f"🎯 <b>TP{i + 1} достигнут!</b> #{coin(t['symbol'])}\n"
             f"+{pct:.1f}% (x{C.LEVERAGE} ≈ +{pct * C.LEVERAGE:.0f}%)\n{note}")
+
+
+def be_reply(t):
+    pf = exits.PROFILES[t.get("live", exits.live_name())]
+    return (f"🔒 <b>+{pf['be_at']:.1f}% достигнуто</b> #{coin(t['symbol'])}\n"
+            f"Стоп перенесён в безубыток ({pf['be_lock']:+.2f}%) · далее трейлинг")
 
 
 def close_reply(t):
@@ -206,27 +218,44 @@ def daily_report(trades):
         if oi_other:
             L.append(f"OI не рос: {len(oi_other)} шт · винрейт {_stat(oi_other)[2]:.0f}%")
 
+    # ---- Профили выхода (теоретически, на тех же сигналах) ----
+    names = list(exits.PROFILES)
+    full = [t for t in trades if all(n in (t.get("variants") or {}) for n in names)]
+    if len(full) >= 3:
+        L += [LINE, f"<b>Профили выхода</b> (те же {len(full)} сигналов)"]
+        for pn in names:
+            vals = [t["variants"][pn]["pnl_lev"] for t in full]
+            wr = sum(1 for v in vals if v > 0) / len(vals) * 100
+            mark = " ◀ боевой" if pn == exits.live_name() else ""
+            L.append(f"{pn} · {exits.PROFILES[pn]['name']}: {sum(vals):+.1f}% · винрейт {wr:.0f}%{mark}")
+
     # ---- Слабые места ----
     tips = []
-    for side, name, par in (("PUMP", "LONG", "PUMP_MOVE"), ("DUMP", "SHORT", "DUMP_MOVE")):
-        s = [t for t in trades if t["side"] == side]
-        if len(s) >= 3 and _stat(s)[2] < 45:
-            tips.append(f"Винрейт {name} низкий — поднимите {par} и VOL_RATIO или MIN_SCORE до 75+.")
-    fast = [t for t in trades if t["result"] == "SL" and t["dur_s"] < 120]
-    if len(fast) >= 2:
-        tips.append(f"{len(fast)} стопа сработали за 2 минуты — вход поздний или стоп узкий "
-                    f"(попробуйте SL_MIN +0.3%).")
-    gave_back = [t for t in trades if t["pnl_pct"] - C.FEE_PCT <= 0 and t["mfe"] >= 1.0]
-    if len(gave_back) >= 2:
-        tips.append(f"{len(gave_back)} сделки были в плюсе больше +1%, но закрылись в минус — "
-                    f"приблизьте TP1 к 1.5%.")
-    to = [t for t in trades if t["result"] == "TIMEOUT"]
-    if len(to) >= 2:
-        tips.append(f"{len(to)} сделки закрыты по времени — движение вялое, поднимите VOL_RATIO.")
-    if with_c and no_c and _stat(with_c)[2] > _stat(no_c)[2] + 15:
-        tips.append("Подтверждение другой биржей повышает винрейт — пропускайте сигналы без него.")
-    if len(oi_up) >= 2 and len(oi_other) >= 2 and _stat(oi_up)[2] > _stat(oi_other)[2] + 15:
-        tips.append("Сигналы с ростом OI работают лучше — увеличьте OI_BONUS и OI_PENALTY.")
+    if n < 15:
+        tips.append(f"Сделок мало ({n}) — выводы предварительные, настройки не меняйте. "
+                    f"/export — выгрузка всех сделок.")
+    else:
+        for side, name in (("PUMP", "LONG"), ("DUMP", "SHORT")):
+            s_ = [t for t in trades if t["side"] == side]
+            if len(s_) >= 6 and _stat(s_)[2] < 40:
+                tips.append(f"Винрейт {name} низкий — вход, вероятно, поздний: поднимите VOL_RATIO или "
+                            f"снизьте EXT_MAX. Не поднимайте PUMP_MOVE/DUMP_MOVE — вход станет ещё позже.")
+        fast = [t for t in trades if t["result"] == "SL" and t["dur_s"] < 120]
+        if len(fast) >= 3:
+            tips.append(f"{len(fast)} стопа за 2 минуты — вход на пике импульса или стоп узкий "
+                        f"(SL_MIN +0.3%).")
+        gave_back = [t for t in trades if t["pnl_pct"] - C.FEE_PCT <= 0 and t["mfe"] >= 1.0]
+        if len(gave_back) >= 3:
+            tips.append(f"{len(gave_back)} сделки были в плюсе больше +1%, но закрылись в минус — "
+                        f"сверьте профили выхода выше (B/C ставят безубыток с +1%).")
+        to = [t for t in trades if t["result"] == "TIMEOUT"]
+        if len(to) >= 3:
+            tips.append(f"{len(to)} сделки закрыты по времени — движение вялое, поднимите VOL_RATIO.")
+        if len(oi_up) >= 4 and len(oi_other) >= 4 and _stat(oi_up)[2] > _stat(oi_other)[2] + 15:
+            tips.append("Сигналы с ростом OI работают лучше — увеличьте OI_BONUS и OI_PENALTY.")
+        best_n = max(names, key=lambda k: sum(t["variants"][k]["pnl_lev"] for t in full)) if len(full) >= 10 else None
+        if best_n and best_n != exits.live_name():
+            tips.append(f"Профиль {best_n} даёт больше боевого — LIVE_PROFILE={best_n}.")
     L += [LINE, "🔧 <b>Слабые места</b>"]
     L += [f"• {x}" for x in tips] if tips else ["• Явных слабостей нет — настройки не меняйте."]
     return "\n".join(L)
@@ -272,16 +301,18 @@ def stats_card(today, alltime):
 
 
 def settings_card():
+    pf = exits.PROFILES[exits.live_name()]
     return "\n".join([
         "⚙️ <b>Текущие настройки</b>", LINE,
         f"Мин. объём 24ч: {money(C.MIN_VOL_24H)} · MIN_SCORE: {C.MIN_SCORE:g}",
-        f"🟢 PUMP: движение ≥{C.PUMP_MOVE:g}% (макс {C.PUMP_MAX:g}%) · стоп {C.SL_MIN_L:g}–{C.SL_MAX_L:g}%",
-        f"🔴 DUMP: движение ≥{C.DUMP_MOVE:g}% (макс {C.DUMP_MAX:g}%) · стоп {C.SL_MIN_S:g}–{C.SL_MAX_S:g}%",
-        f"Объём ×{C.VOL_RATIO:g} · TP LONG {'/'.join(f'{x:g}' for x in C.TPS_PUMP)}% · "
-        f"TP SHORT {'/'.join(f'{x:g}' for x in C.TPS_DUMP)}%",
+        f"Кандидаты: 1м ≥{C.PRE_MOVE_1M:g}% или 3м ≥{C.PRE_MOVE:g}% · скан каждые {C.SCAN_INTERVAL:g}с",
+        f"🟢 PUMP: 5м ≥{C.PUMP_MOVE:g}% или 2×1м ≥{C.IMP_MOVE:g}% (макс {C.PUMP_MAX:g}%) · стоп {C.SL_MIN_L:g}–{C.SL_MAX_L:g}%",
+        f"🔴 DUMP: 5м ≥{C.DUMP_MOVE:g}% или 2×1м ≥{C.IMP_MOVE:g}% (макс {C.DUMP_MAX:g}%) · стоп {C.SL_MIN_S:g}–{C.SL_MAX_S:g}%",
+        f"Объём ×{C.VOL_RATIO:g} · EXT_MAX {C.EXT_MAX:g}%",
+        f"Выход: профиль {exits.live_name()} ({pf['name']}) · TP {'/'.join(f'{x:g}' for x in pf['tps'])}%",
         f"OI: рост ≥{C.OI_UP:g}% (+{C.OI_BONUS:g}) · падение ≥{C.OI_DOWN:g}% (−{C.OI_PENALTY:g})",
         f"Доля Binance ≥{C.BN_SHARE_MIN:g}% (иначе −{C.BN_SHARE_PENALTY:g})",
         f"Плечо x{C.LEVERAGE} · пауза по монете {C.COOLDOWN_MIN} мин · таймаут {C.MAX_TRADE_MIN} мин",
-        f"Отчёт в {C.REPORT_TIME} (UTC+{C.TZ_OFFSET})", LINE,
+        f"Отчёт в {C.REPORT_TIME} (UTC+{C.TZ_OFFSET}) · /export — выгрузка сделок", LINE,
         "Меняются в Render → Environment.",
     ])

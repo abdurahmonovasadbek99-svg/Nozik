@@ -7,8 +7,12 @@ from datetime import timedelta
 import aiohttp
 from aiohttp import web
 
+import csv
+import io
+
 import cards
 import config as C
+import exits
 import strategy
 from feeds import Binance, Exchanges
 from tg import KEYBOARD, Telegram
@@ -29,15 +33,19 @@ async def scan_loop(bn, ex, tr, tg):
             for sym, ser in list(bn.series.items()):
                 if bn.qvol.get(sym, 0) < C.MIN_VOL_24H or tr.in_cooldown(sym):
                     continue
+                m1 = ser.change(60)          # 1 daqiqalik harakat - erta ushlash
                 m3 = ser.change(180)
-                if m3 is None:
+                if m1 is None and m3 is None:
                     continue
-                if m3 >= C.PRE_MOVE:
-                    cands.append(("PUMP", sym, m3))
-                elif m3 <= -C.PRE_MOVE:
-                    cands.append(("DUMP", sym, m3))
-            cands.sort(key=lambda x: -abs(x[2]))
-            cands = cands[:C.MAX_CANDIDATES]
+                s_up = max((m3 or 0) / C.PRE_MOVE, (m1 or 0) / C.PRE_MOVE_1M)
+                s_dn = max(-(m3 or 0) / C.PRE_MOVE, -(m1 or 0) / C.PRE_MOVE_1M)
+                mv = m3 if m3 is not None else m1
+                if s_up >= 1 and s_up >= s_dn:
+                    cands.append(("PUMP", sym, mv, s_up))
+                elif s_dn >= 1:
+                    cands.append(("DUMP", sym, mv, s_dn))
+            cands.sort(key=lambda x: -x[3])
+            cands = [x[:3] for x in cands[:C.MAX_CANDIDATES]]
             if not cands:
                 continue
 
@@ -58,7 +66,7 @@ async def scan_loop(bn, ex, tr, tg):
             best = None
             for (sig, sym, m3, price), oi in zip(passed, ois):
                 cmp = ex.compare(sym, sig["side"], m3, price, bn.qvol.get(sym, 0.0))
-                bonus = min(cmp["confirms"], 2) * 4 + (4 if cmp["lag"] else 0)
+                bonus = 4 if cmp["lag"] else 0       # "tasdiq" bali olib tashlandi: deyarli doim bor edi
                 bonus -= 6 if cmp["opposite"] else 0
                 if 0 < cmp["bn_share"] < C.BN_SHARE_MIN:
                     bonus -= C.BN_SHARE_PENALTY          # likvidlik asosan boshqa birjalarda
@@ -80,6 +88,9 @@ async def scan_loop(bn, ex, tr, tg):
                     "tps": sig["tps"], "tp_pct": sig["tp_pct"], "tp_hit": 0,
                     "score": sig["score"], "move5": sig["move5"], "vol_ratio": sig["vol_ratio"],
                     "rsi": sig["rsi"], "ext": sig["ext"], "streak": sig["streak"],
+                    "mode": sig["mode"], "move2": sig["move2"], "wick": sig["wick"],
+                    "live": exits.live_name(),
+                    "sim": {n: exits.new_state(sig["sl_pct"]) for n in exits.PROFILES},
                     "confirms": cmp["confirms"], "oi": sig.get("oi"), "opened": time.time(), "mfe": 0.0, "mae": 0.0,
                 }
                 text = cards.signal_card(t, cmp, bn.funding.get(sym))
@@ -127,7 +138,29 @@ async def main():
             L.append(f"Ошибка: {o['err']}" if o["err"] else "✅ OI работает")
             return "\n".join(L)
 
+        def export_csv():
+            cols = ["time", "symbol", "side", "mode", "score", "move5", "move2", "vol_ratio", "rsi", "ext",
+                    "wick", "streak", "confirms", "oi15", "sl_pct", "result", "pnl_pct", "pnl_lev",
+                    "mfe", "mae", "dur_s"] + [f"var_{n}" for n in exits.PROFILES]
+            buf = io.StringIO()
+            w = csv.writer(buf)
+            w.writerow(cols)
+            for t in tr.s["trades"]:
+                oi = (t.get("oi") or {}).get("chg15")
+                row = [time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(t["opened"] + C.TZ_OFFSET * 3600))]
+                for k in cols[1:]:
+                    if k == "oi15":
+                        row.append("" if oi is None else round(oi, 2))
+                    elif k.startswith("var_"):
+                        row.append((t.get("variants") or {}).get(k[4:], {}).get("pnl_lev", ""))
+                    else:
+                        v = t.get(k, "")
+                        row.append(round(v, 3) if isinstance(v, float) else v)
+                w.writerow(row)
+            return buf.getvalue().encode("utf-8")
+
         tg.ctx = {
+            "export": export_csv,
             "oi": oi_diag,
             "status": lambda: cards.status_card(status_info()),
             "stats": lambda: cards.stats_card(tr.today_trades(), tr.s["trades"]),

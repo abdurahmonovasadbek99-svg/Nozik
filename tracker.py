@@ -6,19 +6,23 @@ import time
 
 import cards
 import config as C
+import exits
 
 
 class Tracker:
     def __init__(self):
         os.makedirs(C.DATA_DIR, exist_ok=True)
         self.path = os.path.join(C.DATA_DIR, "state.json")
-        self.s = {"active": None, "trades": [], "msgs": [], "cooldown": {}, "last_report": "", "subs": []}
+        self.s = {"active": None, "trades": [], "msgs": [], "cooldown": {}, "last_report": "", "subs": [], "shadows": []}
         try:
             with open(self.path) as f:
                 self.s.update(json.load(f))
         except Exception:
             pass
         self.s["msgs"] = [m for m in self.s["msgs"] if isinstance(m, list)]
+        self.s.setdefault("shadows", [])
+        if self.s["active"] and "sim" not in self.s["active"]:
+            self.s["active"] = None          # eski formatdagi ochiq signal - tashlab yuboriladi
 
     def save(self):
         tmp = self.path + ".tmp"
@@ -48,60 +52,91 @@ class Tracker:
             t["msgids"].append([c, m])
             self.s["msgs"].append([c, m])
 
-    async def _close(self, tg, t, result, price):
-        d = 1 if t["side"] == "PUMP" else -1
-        split = C.TP_SPLIT
-        pnl = 0.0
-        done = 0.0
-        for i in range(t["tp_hit"]):
-            pnl += split[i] * d * (t["tps"][i] / t["entry"] - 1) * 100
-            done += split[i]
-        pnl += (1 - done) * d * (price / t["entry"] - 1) * 100
-        t.update(result=result, exit=price, closed=time.time(),
+    async def _close(self, tg, t, price):
+        ls = t["sim"][t["live"]]
+        pnl = ls["pnl"]
+        var, pend = {}, {}
+        for n, st in t["sim"].items():
+            if st["done"]:
+                var[n] = {"pnl_lev": round((st["pnl"] - C.FEE_PCT) * C.LEVERAGE, 2), "res": st["res"]}
+            else:
+                pend[n] = st
+        t.update(result=ls["res"], exit=price, closed=time.time(),
                  pnl_pct=round(pnl, 3), pnl_lev=round((pnl - C.FEE_PCT) * C.LEVERAGE, 2),
-                 dur_s=int(time.time() - t["opened"]))
+                 dur_s=int(time.time() - t["opened"]), variants=var)
         await self._reply(tg, t, cards.close_reply(t))
-        self.s["trades"].append({k: v for k, v in t.items() if k not in ("msgids", "msg_ids")})
+        self.s["trades"].append({k: v for k, v in t.items() if k not in ("msgids", "msg_ids", "sim")})
         self.s["trades"] = self.s["trades"][-500:]
+        if pend:
+            self.s["shadows"].append({"id": t["opened"], "symbol": t["symbol"], "side": t["side"],
+                                      "entry": t["entry"], "opened": t["opened"], "sim": pend})
         self.s["active"] = None
         self.save()
+
+    def _set_variant(self, tid, name, st):
+        for tr in reversed(self.s["trades"]):
+            if tr.get("opened") == tid:
+                tr.setdefault("variants", {})[name] = {
+                    "pnl_lev": round((st["pnl"] - C.FEE_PCT) * C.LEVERAGE, 2), "res": st["res"]}
+                return
+
+    async def _tick_active(self, t, bn, tg):
+        p = bn.price.get(t["symbol"])
+        if not p:
+            return
+        d = 1 if t["side"] == "PUMP" else -1
+        g = d * (p / t["entry"] - 1) * 100
+        t["mfe"] = max(t["mfe"], g)
+        t["mae"] = min(t["mae"], g)
+        timeout = time.time() - t["opened"] > C.MAX_TRADE_MIN * 60
+        live_ev = []
+        for name, st in t["sim"].items():
+            ev = exits.step(st, exits.PROFILES[name], g, timeout)
+            if name == t["live"]:
+                live_ev = ev
+        ls = t["sim"][t["live"]]
+        t["tp_hit"] = ls["tp_hit"]
+        t["sl"] = t["entry"] * (1 + d * ls["sl"] / 100)
+        for e in live_ev:
+            if e[0] == "TP":
+                await self._reply(tg, t, cards.tp_reply(t, e[1]))
+            elif e[0] == "BE":
+                await self._reply(tg, t, cards.be_reply(t))
+        if ls["done"]:
+            await self._close(tg, t, p)
+        elif live_ev:
+            self.save()
+
+    def _tick_shadow(self, sh, bn):
+        p = bn.price.get(sh["symbol"])
+        if not p:
+            return
+        d = 1 if sh["side"] == "PUMP" else -1
+        g = d * (p / sh["entry"] - 1) * 100
+        timeout = time.time() - sh["opened"] > C.MAX_TRADE_MIN * 60
+        for name, st in list(sh["sim"].items()):
+            exits.step(st, exits.PROFILES[name], g, timeout)
+            if st["done"]:
+                self._set_variant(sh["id"], name, st)
+                del sh["sim"][name]
+                self.save()
+        if not sh["sim"]:
+            self.s["shadows"].remove(sh)
 
     async def monitor(self, bn, tg):
         while True:
             await asyncio.sleep(1)
-            t = self.s["active"]
-            if not t:
+            if time.time() - bn.last_msg > 20:
                 continue
-            p = bn.price.get(t["symbol"])
-            if not p or time.time() - bn.last_msg > 20:
-                continue
-            d = 1 if t["side"] == "PUMP" else -1
-            g = d * (p / t["entry"] - 1) * 100
-            t["mfe"] = max(t["mfe"], g)
-            t["mae"] = min(t["mae"], g)
-
-            if d * (p - t["sl"]) <= 0:
-                await self._close(tg, t, "SL" if t["tp_hit"] == 0 else "TRAIL", p)
-                continue
-
-            changed = False
-            while t["tp_hit"] < len(t["tps"]) and d * (p - t["tps"][t["tp_hit"]]) >= 0:
-                i = t["tp_hit"]
-                t["tp_hit"] += 1
-                if i == 0:
-                    t["sl"] = t["entry"]
-                elif i == 1:
-                    t["sl"] = t["tps"][0]
-                await self._reply(tg, t, cards.tp_reply(t, i))
-                changed = True
-            if t["tp_hit"] >= len(t["tps"]):
-                await self._close(tg, t, "TP3", p)
-                continue
-            if time.time() - t["opened"] > C.MAX_TRADE_MIN * 60:
-                await self._close(tg, t, "TIMEOUT", p)
-                continue
-            if changed:
-                self.save()
+            try:
+                t = self.s["active"]
+                if t:
+                    await self._tick_active(t, bn, tg)
+                for sh in list(self.s["shadows"]):
+                    self._tick_shadow(sh, bn)
+            except Exception:
+                import logging
+                logging.getLogger("tracker").exception("monitor xato")
 
     # ---- Hisobot ----
     def today_trades(self):

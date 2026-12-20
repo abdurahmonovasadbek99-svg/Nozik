@@ -76,6 +76,22 @@ class Telegram:
         res = await asyncio.gather(*[self._send_one(c, text, (reply_to or {}).get(c), markup) for c in chats])
         return {c: m for c, m in zip(chats, res) if m}
 
+    async def send_document(self, chat, name, data, caption=""):
+        if not C.BOT_TOKEN:
+            return
+        form = aiohttp.FormData()
+        form.add_field("chat_id", chat)
+        form.add_field("caption", caption)
+        form.add_field("document", data, filename=name, content_type="text/csv")
+        try:
+            async with self.session.post(f"{self.api}/sendDocument", data=form,
+                                         timeout=aiohttp.ClientTimeout(total=30)) as r:
+                j = await r.json()
+            if not j.get("ok"):
+                log.warning("sendDocument: %s", j.get("description"))
+        except Exception as e:
+            log.warning("sendDocument xato: %s", e)
+
     async def delete(self, chat, mid):
         if not C.BOT_TOKEN:
             return
@@ -187,6 +203,10 @@ class Telegram:
         elif cmd == "/oi" and admin:
             sym = args[0] if args else "BTCUSDT"
             await say(await self.ctx["oi"](sym))
+
+        elif cmd == "/export" and admin:
+            data = self.ctx["export"]()
+            await self.send_document(chat, "trades.csv", data, "📤 Все сделки (CSV) — отправьте файл Claude на разбор")
 
         elif cmd == "/subs" and admin:
             txt = "👥 <b>Админы</b>: " + ", ".join(C.CHAT_IDS)
