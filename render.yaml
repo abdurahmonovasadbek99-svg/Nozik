@@ -16,3 +16,15 @@ services:
         sync: false
       - key: TZ_OFFSET
         value: "5"
+      - key: TRADING_ENABLED
+        value: "0"
+      - key: BINANCE_TESTNET
+        value: "1"
+      - key: BINANCE_API_KEY
+        sync: false
+      - key: BINANCE_API_SECRET
+        sync: false
+      - key: BINANCE_PRIVATE_KEY
+        sync: false
+      - key: LIVE_CONFIRM
+        sync: false

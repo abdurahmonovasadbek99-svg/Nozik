@@ -12,7 +12,18 @@ PROFILES = {
     # C: половина на 1.5%, остаток только на трейлинге 0.8% (ловит длинные пампы)
     "C": dict(name="50% + трейл", tps=[1.5], split=[0.5],
               sl_after=[0.3], be_at=1.0, be_lock=0.15, trail=0.8, trail_start=1.5),
+    # D: TP1 1.5% (40%) + TP2 (30%, standart 3%, TP2_PCT) + qolgan 30% trailing 0.8% da uzoqqa ketadi
+    "D": dict(name="TP1+TP2+трейл", tps=[1.5, C.TP2_PCT], split=[0.4, 0.3],
+              sl_after=[0.3, 1.5], be_at=1.0, be_lock=0.15, trail=0.8, trail_start=1.5),
 }
+
+# E: "narvon". Qisman yopish YO'Q. Biroz ko'tarilsa stop kirish nuqtasiga, TP1 dan keyin stop yuqoriga,
+# har keyingi TP da stop oldingi TP ga ko'tariladi. Stop urilsa - 100% yopiladi. Oxirgi TP (maks. TP5) - 100% yopiladi.
+_T = list(C.LADDER_TPS)
+PROFILES["E"] = dict(
+    name="Лестница (стоп по целям)", ladder=True, tps=_T, split=[0.0] * len(_T),
+    sl_after=[round(_T[0] / 3, 2)] + _T[:-1], be_at=C.LADDER_BE_AT, be_lock=C.LADDER_BE_LOCK,
+    trail=None, trail_start=0.0)
 
 
 def live_name():
@@ -47,6 +58,8 @@ def step(st, pf, g, timeout=False):
         ev.append(("TP", i))
     if st["rem"] <= 1e-9:
         return ev + _close(st, g, "TP3")
+    if pf.get("ladder") and st["tp_hit"] >= len(pf["tps"]):      # oxirgi maqsad: hammasi yopiladi
+        return ev + _close(st, g, f"TP{len(pf['tps'])}")
 
     if pf["be_at"] and not st["be"] and st["peak"] >= pf["be_at"]:
         st["be"] = True

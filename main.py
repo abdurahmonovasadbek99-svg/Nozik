@@ -17,6 +17,7 @@ import strategy
 from feeds import Binance, Exchanges
 from tg import KEYBOARD, Telegram
 from tracker import Tracker
+from trader import Trader
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("main")
@@ -117,6 +118,8 @@ async def report_loop(tr, tg):
 async def main():
     async with aiohttp.ClientSession() as session:
         bn, ex, tg, tr = Binance(session), Exchanges(session), Telegram(session), Tracker()
+        trader = Trader(session, bn)
+        trader.tr, trader.tg, tr.trader = tr, tg, trader
         tg.subs = tr.s["subs"]          # obunachilar tracker holati bilan saqlanadi
 
         def status_info():
@@ -166,12 +169,14 @@ async def main():
             "stats": lambda: cards.stats_card(tr.today_trades(), tr.s["trades"]),
             "report": lambda: cards.daily_report(tr.today_trades()),
             "settings": cards.settings_card,
+            "trade": trader.command,
+            "trade_status": trader.status_text,
         }
 
         async def health(_):
             return web.json_response({
                 "status": "ok", "ws_age_s": round(time.time() - bn.last_msg, 1),
-                "symbols": len(bn.series), "active": (tr.active or {}).get("symbol"),
+                "symbols": len(bn.series), "active": (tr.active or {}).get("symbol"), "trading": trader.ready,
                 "exchanges": ex.ok})
 
         app = web.Application()
@@ -182,11 +187,11 @@ async def main():
         await web.TCPSite(runner, "0.0.0.0", C.PORT).start()
         log.info("Server :%s ishga tushdi", C.PORT)
 
-        await tg.send("🤖 <b>Pump/Dump бот запущен</b>\nBinance Futures · режим сигналов · OI включён",
+        await tg.send("🤖 <b>Pump/Dump бот запущен</b>\nBinance Futures · " + ("авто-торговля: " + trader.mode() if trader.ready else "режим сигналов") + " · OI включён",
                       to=C.CHAT_IDS, markup=KEYBOARD)
         await asyncio.gather(
             bn.run_ws(), bn.run_funding(), ex.run(),
-            scan_loop(bn, ex, tr, tg), tr.monitor(bn, tg), report_loop(tr, tg), tg.poll(tr.save),
+            scan_loop(bn, ex, tr, tg), tr.monitor(bn, tg), report_loop(tr, tg), tg.poll(tr.save), trader.run(),
         )
 
 

@@ -19,6 +19,8 @@ class Tracker:
                 self.s.update(json.load(f))
         except Exception:
             pass
+        self.trader = None               # trader.Trader (main.py ulaydi)
+        self._tasks = set()
         self.s["msgs"] = [m for m in self.s["msgs"] if isinstance(m, list)]
         self.s.setdefault("shadows", [])
         if self.s["active"] and "sim" not in self.s["active"]:
@@ -29,6 +31,12 @@ class Tracker:
         with open(tmp, "w") as f:
             json.dump(self.s, f)
         os.replace(tmp, self.path)
+
+    def _bg(self, coro):
+        """Fon vazifasi (scan/monitor to'xtab qolmasligi uchun)."""
+        task = asyncio.ensure_future(coro)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
 
     @property
     def active(self):
@@ -45,6 +53,8 @@ class Tracker:
         self.s["active"] = t
         self.s["cooldown"][t["symbol"]] = time.time() + C.COOLDOWN_MIN * 60
         self.save()
+        if self.trader:
+            self._bg(self.trader.on_signal(t))      # real savdo (yoqilgan bo'lsa)
 
     async def _reply(self, tg, t, text):
         ids = await tg.send(text, reply_to=t.get("msg_ids"))
@@ -54,6 +64,8 @@ class Tracker:
 
     async def _close(self, tg, t, price):
         ls = t["sim"][t["live"]]
+        if self.trader and not t.get("real_done"):
+            await self.trader.close_for(t, "сигнал закрыт: " + str(ls["res"]))
         pnl = ls["pnl"]
         var, pend = {}, {}
         for n, st in t["sim"].items():
@@ -88,6 +100,11 @@ class Tracker:
         g = d * (p / t["entry"] - 1) * 100
         t["mfe"] = max(t["mfe"], g)
         t["mae"] = min(t["mae"], g)
+        if t.get("real_done") and not t["sim"][t["live"]]["done"]:     # birja o'zi yopgan
+            ls0 = t["sim"][t["live"]]
+            ls0.update(done=True, res="REAL", pnl=round(ls0["real"] + ls0["rem"] * g, 4))
+            await self._close(tg, t, p)
+            return
         timeout = time.time() - t["opened"] > C.MAX_TRADE_MIN * 60
         live_ev = []
         for name, st in t["sim"].items():
@@ -104,8 +121,11 @@ class Tracker:
                 await self._reply(tg, t, cards.be_reply(t))
         if ls["done"]:
             await self._close(tg, t, p)
-        elif live_ev:
-            self.save()
+        else:
+            if self.trader and t.get("real"):
+                self._bg(self.trader.sync_sl(t, ls["sl"]))
+            if live_ev:
+                self.save()
 
     def _tick_shadow(self, sh, bn):
         p = bn.price.get(sh["symbol"])

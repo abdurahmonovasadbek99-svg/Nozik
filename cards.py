@@ -5,7 +5,7 @@ import config as C
 import exits
 
 LINE = "━━━━━━━━━━━━━━━━"
-RES_RU = {"SL": "Стоп", "TRAIL": "Трейл", "TP3": "TP3", "TIMEOUT": "Таймаут"}
+RES_RU = {"SL": "Стоп", "TRAIL": "Трейл", "TP3": "TP3", "TIMEOUT": "Таймаут", "REAL": "Биржа", "TP4": "TP4", "TP5": "TP5"}
 
 
 def fp(p):
@@ -130,7 +130,12 @@ def signal_card(t, cmp, funding):
 def tp_reply(t, i):
     pct = t["tp_pct"][i]
     pf = exits.PROFILES[t.get("live", exits.live_name())]
-    if i + 1 >= len(pf["tps"]) and sum(pf["split"]) >= 0.999:
+    if pf.get("ladder"):
+        if i + 1 >= len(pf["tps"]):
+            note = "Максимальная цель — позиция закрыта полностью 🏆"
+        else:
+            note = f"Стоп → <b>{pf['sl_after'][i]:+.1f}%</b> от входа · позиция остаётся целиком"
+    elif i + 1 >= len(pf["tps"]) and sum(pf["split"]) >= 0.999:
         note = "Все цели выполнены 🏆"
     else:
         note = f"Стоп → <b>{pf['sl_after'][i]:+.1f}%</b> от входа"
@@ -143,14 +148,17 @@ def tp_reply(t, i):
 def be_reply(t):
     pf = exits.PROFILES[t.get("live", exits.live_name())]
     return (f"🔒 <b>+{pf['be_at']:.1f}% достигнуто</b> #{coin(t['symbol'])}\n"
-            f"Стоп перенесён в безубыток ({pf['be_lock']:+.2f}%) · далее трейлинг")
+            f"Стоп перенесён в безубыток ({pf['be_lock']:+.2f}%) · далее " + ("по целям" if pf.get("ladder") else "трейлинг"))
 
 
 def close_reply(t):
     icons = {"SL": "🛑 <b>СТОП</b>",
              "TRAIL": "🔒 <b>Трейлинг-стоп</b> (прибыль сохранена)",
              "TP3": "🏆 <b>TP3 — позиция закрыта полностью</b>",
-             "TIMEOUT": "⏱ <b>Время вышло</b>"}
+             "TIMEOUT": "⏱ <b>Время вышло</b>",
+             "TP4": "🏆 <b>TP4 — позиция закрыта полностью</b>",
+             "TP5": "🏆 <b>TP5 — позиция закрыта полностью</b>",
+             "REAL": "💼 <b>Закрыто на бирже</b>"}
     return (f"{icons.get(t['result'], t['result'])} #{coin(t['symbol'])}\n"
             f"Результат: <b>{pc(t['pnl_pct'])}</b> по цене · x{C.LEVERAGE}: <b>{pc(t['pnl_lev'])}</b>\n"
             f"Длительность: {t['dur_s'] // 60} мин {t['dur_s'] % 60} с")

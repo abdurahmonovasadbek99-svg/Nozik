@@ -13,12 +13,13 @@ KEYBOARD = {
     "keyboard": [
         [{"text": "📊 Статус"}, {"text": "📈 Статистика"}],
         [{"text": "📅 Отчёт"}, {"text": "⚙️ Настройки"}],
+        [{"text": "💼 Торговля"}],
     ],
     "resize_keyboard": True,
     "is_persistent": True,
 }
 BUTTONS = {
-    "📊 Статус": "status", "📈 Статистика": "stats", "📅 Отчёт": "report", "⚙️ Настройки": "settings",
+    "📊 Статус": "status", "📈 Статистика": "stats", "📅 Отчёт": "report", "⚙️ Настройки": "settings", "💼 Торговля": "trade_status",
     # eski bot tugmalari - bosilsa menyu yangilanadi
     "🔍 Сканирование": "status", "📊 Отчёт": "report",
 }
@@ -146,10 +147,13 @@ class Telegram:
         if action or cmd == "/menu":
             if not allowed:
                 await say(f"🔒 Бот закрытый. Ваш ID: <code>{chat}</code>")
-            elif action == "settings" and not admin:
+            elif action in ("settings", "trade_status") and not admin:
                 await say("⚙️ Настройки доступны только администратору.", kb=True)
             elif action:
-                await say(self.ctx[action](), kb=True)
+                res = self.ctx[action]()
+                if asyncio.iscoroutine(res):
+                    res = await res
+                await say(res, kb=True)
             else:
                 await say("Меню обновлено ✅", kb=True)
             return
@@ -199,6 +203,9 @@ class Telegram:
                 await say(f"🗑 Удалён: <code>{args[0]}</code>")
             else:
                 await say("Такого ID нет среди подписчиков.")
+
+        elif cmd in ("/trade", "/pause", "/resume", "/closeall") and admin:
+            await say(await self.ctx["trade"](cmd, args))
 
         elif cmd == "/oi" and admin:
             sym = args[0] if args else "BTCUSDT"
