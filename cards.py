@@ -51,11 +51,11 @@ def oi_lines(side, oi):
         return [f"• OI сейчас: {money(oi['value'])} · динамика недоступна"
                 + (f" ({oi['err'][:50]})" if oi.get("err") else "")]
     val = f" · {money(oi['value'])}" if oi.get("value") else ""
-    src = oi.get("src", "Binance")
-    tag = "OI" if src == "Binance" else f"OI ({src})"
+    src = oi.get("src", "Bybit")
+    tag = "OI" if src == "Bybit" else f"OI ({src})"
     L = [f"• {tag}: <b>{pc(oi['chg15'])}</b> за ~15м · {pc(oi['chg5'])} за ~5м{val}"]
-    if src != "Binance":
-        L.append(f"• Binance OI недоступен — данные с {src}")
+    if src != "Bybit":
+        L.append(f"• Bybit OI недоступен — данные с {src}")
     up = oi["chg15"] >= C.OI_UP
     down = oi["chg15"] <= -C.OI_DOWN
     if side == "PUMP":
@@ -83,7 +83,7 @@ def signal_card(t, cmp, funding):
         head,
         f"{bar(t['score'])} <b>{t['score']:.0f}</b>/100",
         LINE,
-        f"💎 <b>#{coin(t['symbol'])}</b>USDT · Binance Futures",
+        f"💎 <b>#{coin(t['symbol'])}</b>USDT · Bybit → Binance",
         LINE,
         f"📍 Вход:  <code>{fp(t['entry'])}</code>",
         f"🛑 Стоп:  <code>{fp(t['sl0'])}</code>  ({-t['sl_pct']:.2f}%)",
@@ -111,12 +111,12 @@ def signal_card(t, cmp, funding):
             mark = "" if conf is None else (" ✅" if conf else " ⚠️")
             L.append(f"• {name}: {pc(mv)}{mark}{v}")
     if cmp.get("total_vol"):
-        L.append(f"Σ Объём 24ч: <b>{money(cmp['total_vol'])}</b> · доля Binance {cmp['bn_share']:.0f}%")
+        L.append(f"Σ Объём 24ч: <b>{money(cmp['total_vol'])}</b> · доля Bybit {cmp['bn_share']:.0f}%")
     if 0 < cmp.get("bn_share", 100) < C.BN_SHARE_MIN:
-        L.append(f"⚠️ Доля Binance всего <b>{cmp['bn_share']:.0f}%</b> — основная ликвидность на других "
+        L.append(f"⚠️ Доля Bybit всего <b>{cmp['bn_share']:.0f}%</b> — основная ликвидность на других "
                  f"биржах, возможно проскальзывание")
     if cmp["lag"]:
-        L.append(f"⚡ Binance отстаёт от другой биржи на <b>{cmp['lag']:.2f}%</b> — можно успеть")
+        L.append(f"⚡ Bybit отстаёт от другой биржи на <b>{cmp['lag']:.2f}%</b> — можно успеть")
     if funding is not None:
         L.append(f"💸 Фандинг: {funding:+.4f}%")
     L += [
@@ -273,7 +273,7 @@ def status_card(i):
     ok = i["ws_age"] < 15
     ex = " · ".join(f"{C.EX_NAMES.get(n, n)} {'✅' if v else '❌'}" for n, v in i["ex"].items())
     L = ["📊 <b>Статус бота</b>", LINE,
-         f"🔌 Binance WS: {'✅' if ok else '❌'} ({i['ws_age']:.1f} с) · монет: {i['symbols']}",
+         f"🔌 Bybit данные: {'✅' if ok else '❌'} ({i['ws_age']:.1f} с) · монет: {i['symbols']}",
          f"🔀 {ex}", LINE]
     t = i["active"]
     if t:
@@ -319,7 +319,7 @@ def settings_card():
         f"Объём ×{C.VOL_RATIO:g} · EXT_MAX {C.EXT_MAX:g}%",
         f"Выход: профиль {exits.live_name()} ({pf['name']}) · TP {'/'.join(f'{x:g}' for x in pf['tps'])}%",
         f"OI: рост ≥{C.OI_UP:g}% (+{C.OI_BONUS:g}) · падение ≥{C.OI_DOWN:g}% (−{C.OI_PENALTY:g})",
-        f"Доля Binance ≥{C.BN_SHARE_MIN:g}% (иначе −{C.BN_SHARE_PENALTY:g})",
+        f"Доля Bybit ≥{C.BN_SHARE_MIN:g}% (иначе −{C.BN_SHARE_PENALTY:g})",
         f"Плечо x{C.LEVERAGE} · пауза по монете {C.COOLDOWN_MIN} мин · таймаут {C.MAX_TRADE_MIN} мин",
         f"Отчёт в {C.REPORT_TIME} (UTC+{C.TZ_OFFSET}) · /export — выгрузка сделок", LINE,
         "Меняются в Render → Environment.",

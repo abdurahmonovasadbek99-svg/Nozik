@@ -13,8 +13,9 @@ import io
 import cards
 import config as C
 import exits
+import symbols
 import strategy
-from feeds import Binance, Exchanges
+from feeds import Exchanges, Market
 from tg import KEYBOARD, Telegram
 from tracker import Tracker
 from trader import Trader
@@ -33,6 +34,9 @@ async def scan_loop(bn, ex, tr, tg):
             cands = []
             for sym, ser in list(bn.series.items()):
                 if bn.qvol.get(sym, 0) < C.MIN_VOL_24H or tr.in_cooldown(sym):
+                    continue
+                # avto-savdoda: faqat Binance'da ham bor coinlar
+                if tr.trader and tr.trader.inf and not symbols.to_binance(sym, tr.trader.inf):
                     continue
                 m1 = ser.change(60)          # 1 daqiqalik harakat - erta ushlash
                 m3 = ser.change(180)
@@ -117,7 +121,7 @@ async def report_loop(tr, tg):
 
 async def main():
     async with aiohttp.ClientSession() as session:
-        bn, ex, tg, tr = Binance(session), Exchanges(session), Telegram(session), Tracker()
+        bn, ex, tg, tr = Market(session), Exchanges(session), Telegram(session), Tracker()
         trader = Trader(session, bn)
         trader.tr, trader.tg, tr.trader = tr, tg, trader
         tg.subs = tr.s["subs"]          # obunachilar tracker holati bilan saqlanadi
@@ -135,7 +139,7 @@ async def main():
             L.append(f"Текущий OI: {cards.money(o['value']) if o['value'] else '—'}")
             if o["chg15"] is not None:
                 L.append(f"Изменение: {o['chg5']:+.2f}% (~5м) · {o['chg15']:+.2f}% (~15м)")
-            L.append(f"Источник: {o.get('src', 'Binance')}")
+            L.append(f"Источник: {o.get('src', 'Bybit')}")
             if o.get("binance_err"):
                 L.append(f"Binance: {o['binance_err']}")
             L.append(f"Ошибка: {o['err']}" if o["err"] else "✅ OI работает")
@@ -187,10 +191,10 @@ async def main():
         await web.TCPSite(runner, "0.0.0.0", C.PORT).start()
         log.info("Server :%s ishga tushdi", C.PORT)
 
-        await tg.send("🤖 <b>Pump/Dump бот запущен</b>\nBinance Futures · " + ("авто-торговля: " + trader.mode() if trader.ready else "режим сигналов") + " · OI включён",
+        await tg.send("🤖 <b>Pump/Dump бот запущен</b>\nBybit → Binance · " + ("авто-торговля: " + trader.mode() if trader.ready else "режим сигналов") + " · OI включён",
                       to=C.CHAT_IDS, markup=KEYBOARD)
         await asyncio.gather(
-            bn.run_ws(), bn.run_funding(), ex.run(),
+            bn.run_ws(), ex.run(),
             scan_loop(bn, ex, tr, tg), tr.monitor(bn, tg), report_loop(tr, tg), tg.poll(tr.save), trader.run(),
         )
 

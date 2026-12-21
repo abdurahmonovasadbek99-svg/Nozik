@@ -14,6 +14,7 @@ import asyncio
 import hashlib
 import hmac
 import json
+import re
 import logging
 import base64
 import math
@@ -26,6 +27,7 @@ import aiohttp
 
 import config as C
 import exits
+import symbols
 
 log = logging.getLogger("trader")
 D0 = Decimal(0)
@@ -186,7 +188,18 @@ class Trader:
             log.exception("telegram xabar xato")
 
     # ------------------------------------------------------------------ HTTP
+    ban_until = 0.0
+
+    def banned(self):
+        return time.time() < self.ban_until
+
+    def ban_text(self):
+        until = time.gmtime(self.ban_until + C.TZ_OFFSET * 3600)
+        return "Binance заблокировал IP до " + time.strftime("%d.%m %H:%M", until)
+
     async def _req(self, method, path, params=None, signed=True, _retry=True):
+        if self.banned():                       # blok paytida so'rov YUBORILMAYDI
+            raise BinanceError(-1003, self.ban_text(), 418)
         params = dict(params or {})
         if signed:
             params["timestamp"] = int(time.time() * 1000 + self.offset)
@@ -199,12 +212,16 @@ class Trader:
         async with self.s.request(method, url, headers={"X-MBX-APIKEY": C.API_KEY},
                                   timeout=aiohttp.ClientTimeout(total=10)) as r:
             status, txt = r.status, await r.text()
+            retry_after = r.headers.get("Retry-After")
         try:
             j = json.loads(txt)
         except Exception:
             j = {"code": -status, "msg": txt[:200]}
         if status != 200 or (isinstance(j, dict) and isinstance(j.get("code"), int) and j["code"] < 0):
             code = j.get("code", -status) if isinstance(j, dict) else -status
+            if status in (418, 429) or code == -1003:
+                m = re.search(r"until (\d{13})", txt)
+                self.ban_until = int(m.group(1)) / 1000 if m else time.time() + float(retry_after or 120)
             if code == -1021 and _retry:                    # vaqt siljishi
                 await self._sync_time()
                 return await self._req(method, path, params, signed, _retry=False)
@@ -342,12 +359,14 @@ class Trader:
         if not self.ready:
             return
         async with self.lock:
+            if self.banned():
+                return await self._skip(t, self.ban_text())
             try:
                 await self._open(t)
             except Exception as e:
                 log.exception("kirish xato")
                 try:
-                    await self._emergency(t["symbol"], f"ошибка входа: {e}", t)
+                    await self._emergency(t.get("bsym", t["symbol"]), f"ошибка входа: {e}", t)
                 except Exception:
                     log.exception("emergency xato")
 
@@ -375,10 +394,15 @@ class Trader:
             return await self._skip(t, f"торговля на паузе ({self.st['why']})")
         if eq < C.MIN_EQUITY:
             return await self._skip(t, f"баланс ${eq:.2f} ниже минимума ${C.MIN_EQUITY:.0f}")
-        if self.bn.qvol.get(sym, 0) < C.LIVE_MIN_VOL:
+        if self.bn.qvol.get(t["symbol"], 0) < C.LIVE_MIN_VOL:
             return await self._skip(t, "низкий объём для реальной торговли")
 
         await self._load_info()
+        m = symbols.to_binance(t["symbol"], self.inf)
+        if not m:
+            return await self._skip(t, "монеты нет на Binance Futures")
+        sym, ratio = m                              # bundan keyin faqat Binance nomi
+        t["bsym"] = sym
         inf = self.inf.get(sym)
         if not inf:
             return await self._skip(t, "нет на фьючерсах биржи или не торгуется")
@@ -396,7 +420,10 @@ class Trader:
             return await self._skip(t, f"широкий спред {spread:.2f}%")
         ref = ask if d == 1 else bid
         if not C.BINANCE_TESTNET:                        # testnet'da narxlar boshqacha bo'ladi
-            drift = d * (ref / t["entry"] - 1) * 100
+            expected = t["entry"] * ratio
+            if abs(ref / expected - 1) > 0.03:      # bir xil nomli boshqa coin bo'lishi mumkin
+                return await self._skip(t, "цены Bybit и Binance не совпадают")
+            drift = d * (ref / expected - 1) * 100
             if drift > C.MAX_DRIFT_PCT:
                 return await self._skip(t, f"цена ушла {drift:.2f}% — вход поздний")
 
@@ -622,7 +649,7 @@ class Trader:
                 await self._load_info()
                 await self._emergency(sym, "после перезапуска найдена позиция без стопа", act)
                 continue
-            if act and act["symbol"] == sym and self.inf.get(sym):
+            if act and act.get("bsym") == sym and self.inf.get(sym):
                 d = 1 if amt > 0 else -1
                 stop = next(o for o in orders if o.get("orderType", o.get("type")) == "STOP_MARKET")
                 self.real = {"sym": sym, "side": "BUY" if d == 1 else "SELL", "d": d, "qty": abs(amt),
@@ -649,23 +676,33 @@ class Trader:
         if not C.BINANCE_TESTNET and C.LIVE_CONFIRM != "YES":
             await self.tg.send("⚠️ Для РЕАЛЬНОЙ торговли нужно LIVE_CONFIRM=YES. Сейчас авто-торговля выключена, бот работает сигналами.")
             return
-        try:
-            await self._sync_time()
-            await self._load_info(force=True)
-            eq, avail = await self._equity()
-            await self._reconcile()
-            await self.tg.send(f"💼 <b>Авто-торговля включена</b> · {self.mode()}\n"
-                               f"Баланс: ${eq:.2f} (доступно ${avail:.2f})\n"
-                               f"Риск на сделку {C.RISK_PCT:g}% · плечо авто (макс x{C.MAX_LEVERAGE}) · "
-                               f"дневной лимит {C.DAILY_LOSS_PCT:g}% · пауза после {C.MAX_LOSS_STREAK} убытков подряд\n"
-                               f"Команды: /trade · /pause · /resume · /closeall")
-        except Exception as e:
-            log.exception("trader start xato")
-            await self.tg.send(f"❌ Авто-торговля не запущена: {e}\nПроверьте ключ API и права (Enable Futures).")
-            return
+        warned = False
+        while True:
+            try:
+                await self._sync_time()
+                await self._load_info(force=True)
+                eq, avail = await self._equity()
+                await self._reconcile()
+                break
+            except Exception as e:
+                log.exception("trader start xato")
+                if not self.banned():
+                    await self.tg.send(f"❌ Авто-торговля не запущена: {e}\nПроверьте ключ API и права (Enable Futures).")
+                    return
+                if not warned:
+                    warned = True
+                    await self.tg.send(f"⏳ {self.ban_text()}. Запросы к Binance остановлены, запущусь сам.")
+                await asyncio.sleep(max(5, self.ban_until - time.time() + 5))
+        await self.tg.send(f"💼 <b>Авто-торговля включена</b> · {self.mode()}\n"
+                           f"Баланс: ${eq:.2f} (доступно ${avail:.2f})\n"
+                           f"Риск на сделку {C.RISK_PCT:g}% · плечо авто (макс x{C.MAX_LEVERAGE}) · "
+                           f"дневной лимит {C.DAILY_LOSS_PCT:g}% · пауза после {C.MAX_LOSS_STREAK} убытков подряд\n"
+                           f"Команды: /trade · /pause · /resume · /closeall")
         while True:
             await asyncio.sleep(2)
             try:
+                if self.banned():
+                    continue
                 if self.real:
                     await self._watch_once()
                 elif time.time() - self.inf_ts > 6 * 3600:

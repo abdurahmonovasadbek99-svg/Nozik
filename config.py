@@ -62,7 +62,9 @@ FEE_PCT = _f("FEE_PCT", 0.08)                # kirish+chiqish taker komissiyasi
 MAX_TRADE_MIN = _i("MAX_TRADE_MIN", 25)      # vaqt tugasa yopiladi
 
 # ---- Birjalarni solishtirish ----
-COMPARE_EXCHANGES = os.getenv("COMPARE_EXCHANGES", "bybit,okx,gate").split(",")
+COMPARE_EXCHANGES = [x.strip() for x in os.getenv("COMPARE_EXCHANGES", "okx,gate").split(",") if x.strip() != "bybit"]
+BYBIT_REST = os.getenv("BYBIT_REST", "https://api.bybit.com")
+TICK_POLL = _f("TICK_POLL", 2)
 EXCH_POLL = _f("EXCH_POLL", 6)
 
 # ---- Open Interest (OI) ----

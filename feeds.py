@@ -1,4 +1,4 @@
-"""Binance (asosiy) va Bybit/OKX (solishtirish uchun) narx oqimlari."""
+"""Bybit (asosiy: signal ma'lumotlari) va OKX/Gate (solishtirish) oqimlari."""
 import asyncio
 import json
 import logging
@@ -45,7 +45,7 @@ class Series:
         return (lp / ref - 1) * 100
 
 
-class Binance:
+class Market:
     def __init__(self, session):
         self.session = session
         self.price = {}
@@ -54,57 +54,43 @@ class Binance:
         self.funding = {}
         self.last_msg = 0.0
 
-    # ---------- WebSocket ----------
-    def _on(self, data):
-        if isinstance(data, dict):
-            data = data.get("data", [])
+    # ---------- Bybit: barcha narxlar bitta so'rovda ----------
+    def _on(self, rows):
         now = time.time()
-        self.last_msg = now
-        for t in data:
-            s = t.get("s", "")
-            if not s.endswith("USDT"):
+        for t in rows:
+            s = t.get("symbol", "")
+            if not s.endswith("USDT") or not t.get("lastPrice"):
                 continue
-            p = float(t["c"])
+            p = float(t["lastPrice"])
             self.price[s] = p
-            self.qvol[s] = float(t["q"])
-            ser = self.series.get(s)
-            if ser is None:
-                ser = self.series[s] = Series()
-            ser.add(now, p)
+            self.qvol[s] = float(t.get("turnover24h") or 0)
+            if t.get("fundingRate"):
+                self.funding[s] = float(t["fundingRate"]) * 100
+            if s not in self.series:
+                self.series[s] = Series()
+            self.series[s].add(now, p)
+        self.last_msg = now
 
     async def run_ws(self):
-        i = 0
         while True:
-            url = C.WS_URLS[i % len(C.WS_URLS)]
-            try:
-                async with self.session.ws_connect(
-                    url, heartbeat=20, receive_timeout=40, max_msg_size=0
-                ) as ws:
-                    log.info("Binance WS ulandi: %s", url)
-                    async for msg in ws:
-                        if msg.type == aiohttp.WSMsgType.TEXT:
-                            self._on(json.loads(msg.data))
-                        elif msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):
-                            break
-            except Exception as e:
-                log.warning("WS xato (%s): %s", url, e)
-            i += 1
-            await asyncio.sleep(3)
+            pause = C.TICK_POLL
+            j, err = await self._get(f"{C.BYBIT_REST}/v5/market/tickers", {"category": "linear"})
+            if j and j.get("retCode") == 0:
+                self._on(j["result"]["list"])
+            else:
+                err = err or (j or {}).get("retMsg")
+                log.warning("Bybit tickers: %s", err)
+                pause = 600 if "403" in str(err) else 10      # 403: IP limit/blok
+            await asyncio.sleep(pause)
 
-    # ---------- REST ----------
     async def klines(self, symbol, limit=40):
-        url = f"{C.BINANCE_REST}/fapi/v1/klines"
-        try:
-            async with self.session.get(
-                url, params={"symbol": symbol, "interval": "1m", "limit": limit},
-                timeout=aiohttp.ClientTimeout(total=6),
-            ) as r:
-                if r.status != 200:
-                    return None
-                return await r.json()
-        except Exception as e:
-            log.debug("klines xato %s: %s", symbol, e)
+        j, err = await self._get(f"{C.BYBIT_REST}/v5/market/kline",
+                                 {"category": "linear", "symbol": symbol, "interval": "1", "limit": limit})
+        if not j or j.get("retCode") != 0:
+            log.warning("klines %s: %s", symbol, err or (j or {}).get("retMsg"))
             return None
+        # Bybit yangidan eskiga beradi; strategy.py formati: k[7] = USDT hajmi
+        return [[k[0], k[1], k[2], k[3], k[4], k[5], 0, k[6]] for k in reversed(j["result"]["list"])]
 
     async def _get(self, url, params):
         try:
@@ -116,40 +102,6 @@ class Binance:
                 return None, f"HTTP {r.status} {body}"
         except Exception as e:
             return None, f"{type(e).__name__}: {e}"
-
-    async def _oi_binance(self, symbol):
-        out = {"chg5": None, "chg15": None, "value": None, "err": None, "src": "Binance"}
-        if time.time() < getattr(self, "oi_block_until", 0):
-            out["err"] = "Binance OI vaqtincha o'chirilgan (limit)"
-            return out
-        (hist, herr), (cur, cerr) = await asyncio.gather(
-            self._get(f"{C.BINANCE_REST}/futures/data/openInterestHist",
-                      {"symbol": symbol, "period": "5m", "limit": 4}),
-            self._get(f"{C.BINANCE_REST}/fapi/v1/openInterest", {"symbol": symbol}),
-        )
-        for e in (herr, cerr):
-            if e and ("429" in e or "418" in e):
-                self.oi_block_until = time.time() + 60      # limitni buzmaslik uchun 1 daqiqa pauza
-        try:
-            price = self.price.get(symbol)
-            if cur and "openInterest" in cur:
-                now = float(cur["openInterest"])
-                out["value"] = now * price if price else None
-            else:
-                out["err"] = cerr or "joriy OI kelmadi"
-                return out
-            if not hist:
-                out["err"] = herr or "Binance tarixni bermadi (bo'sh javob)"
-                return out
-            h = [float(x["sumOpenInterest"]) for x in hist]
-            if len(h) >= 3 and h[-1] > 0 and h[-3] > 0:
-                out["chg5"] = (now / h[-1] - 1) * 100
-                out["chg15"] = (now / h[-3] - 1) * 100
-            else:
-                out["err"] = f"tarix juda qisqa ({len(h)} nuqta)"
-        except Exception as e:
-            out["err"] = f"{type(e).__name__}: {e}"
-        return out
 
     async def _oi_bybit(self, symbol):
         j, err = await self._get("https://api.bybit.com/v5/market/open-interest",
@@ -179,42 +131,18 @@ class Binance:
                 "value": float(usd) if usd else None}, None
 
     async def oi(self, symbol):
-        """OI: avval Binance, bo'lmasa Bybit/Gate (OI_FALLBACK). Natijada manba ("src") ko'rsatiladi."""
-        out = await self._oi_binance(symbol)
-        if out["chg15"] is not None:
-            return out
-        binance_err = out["err"]
-        log.warning("Binance OI %s: %s", symbol, binance_err)
-        fns = {"bybit": ("Bybit", self._oi_bybit), "gate": ("Gate", self._oi_gate)}
+        """OI: avval Bybit, bo'lmasa Gate."""
         errs = []
-        for name in C.OI_FALLBACK:
-            if name not in fns:
-                continue
-            label, fn = fns[name]
+        for label, fn in (("Bybit", self._oi_bybit), ("Gate", self._oi_gate)):
             try:
                 res, err = await fn(symbol)
             except Exception as e:
                 res, err = None, f"{type(e).__name__}: {e}"
             if res:
-                res.update(err=None, src=label, binance_err=binance_err)
-                if res["value"] is None:
-                    res["value"] = out["value"]
+                res.update(err=None, src=label)
                 return res
             errs.append(f"{label}: {err}")
-        out["err"] = "; ".join([f"Binance: {binance_err}"] + errs)
-        return out
-
-    async def run_funding(self):
-        url = f"{C.BINANCE_REST}/fapi/v1/premiumIndex"
-        while True:
-            try:
-                async with self.session.get(url, timeout=aiohttp.ClientTimeout(total=10)) as r:
-                    if r.status == 200:
-                        for it in await r.json():
-                            self.funding[it["symbol"]] = float(it["lastFundingRate"]) * 100
-            except Exception as e:
-                log.debug("funding xato: %s", e)
-            await asyncio.sleep(60)
+        return {"chg5": None, "chg15": None, "value": None, "src": "Bybit", "err": "; ".join(errs)}
 
 
 class Exchanges:
@@ -283,7 +211,7 @@ class Exchanges:
     def compare(self, symbol, side, bn_move, bn_price, bn_vol=0.0):
         """Binance harakatini boshqa birjalar bilan solishtiradi."""
         d = 1 if side == "PUMP" else -1
-        rows = [("Binance", bn_move, bn_price, None, bn_vol)]
+        rows = [("Bybit", bn_move, bn_price, None, bn_vol)]
         total_vol = bn_vol
         confirms = 0
         opposite = 0
