@@ -1,4 +1,4 @@
-import asyncio, hashlib, hmac, io, json, logging, os, time
+import asyncio, contextvars, hashlib, hmac, io, json, logging, os, time
 from collections import deque
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_DOWN, ROUND_HALF_UP
@@ -9,7 +9,9 @@ import strategy as st
 import dump
 
 E = os.environ.get
-TOKEN, OWNER = E("BOT_TOKEN"), int(E("OWNER_ID", "0"))
+TOKEN = E("BOT_TOKEN")
+OWNERS = [int(x) for x in E("OWNER_ID", "").replace(";", ",").split(",") if x.strip()]
+TARGET = contextvars.ContextVar("target", default=None)   # buyruq bergan chat
 LIVE = E("MODE", "PAPER").upper() == "LIVE"
 KEY, SECRET = E("BINANCE_KEY", ""), E("BINANCE_SECRET", "")
 BN = "https://testnet.binancefuture.com" if E("TESTNET") == "1" else "https://fapi.binance.com"
@@ -99,17 +101,22 @@ async def tg(method, data=None, form=None):
     if not d.get("ok"): raise RuntimeError(f"TG {method}: {d.get('description')}")
     return d["result"]
 
-def remember(mid):
-    S["msgs"].append([mid, time.time()])
+def remember(chat, mid):
+    S["msgs"].append([chat, mid, time.time()])
 
 async def send(text, reply=None, kb=None):
-    data = {"chat_id": OWNER, "text": text, "parse_mode": "HTML"}
-    if reply: data["reply_parameters"] = {"message_id": reply, "allow_sending_without_reply": True}
-    if kb: data["reply_markup"] = {"inline_keyboard": kb}
-    try:
-        m = await tg("sendMessage", data); remember(m["message_id"]); return m["message_id"]
-    except Exception as e:
-        err("send", e)
+    """Buyruqqa faqat so'ragan odamga, signallar ikkalasiga. {chat: message_id} qaytaradi."""
+    sent = {}
+    for chat in ([TARGET.get()] if TARGET.get() else OWNERS):
+        data = {"chat_id": chat, "text": text, "parse_mode": "HTML"}
+        rid = (reply or {}).get(str(chat))
+        if rid: data["reply_parameters"] = {"message_id": rid, "allow_sending_without_reply": True}
+        if kb: data["reply_markup"] = {"inline_keyboard": kb}
+        try:
+            m = await tg("sendMessage", data); remember(chat, m["message_id"]); sent[str(chat)] = m["message_id"]
+        except Exception as e:
+            err("send", e)
+    return sent
 
 MENU = [[{"text": "📊 Holat", "callback_data": "status"}, {"text": "💼 Ochiq sdelka", "callback_data": "open"}],
         [{"text": "🔥 Top harakat", "callback_data": "top"}, {"text": "📅 Kunlik", "callback_data": "day"}],
@@ -294,11 +301,16 @@ async def diagnostics():
     data = {"generated": datetime.now(TZ).isoformat(), "mode": "LIVE" if LIVE else "PAPER",
             "settings": {"risk": RISK, "max_notional": MAXN, "leverage": LEV, "max_open": MAX_OPEN, "min_volume": MINVOL},
             "stats": STATS, "open": S["open"], "closed": S["closed"][-500:], "errors": list(ERR)}
-    f = aiohttp.FormData()
-    f.add_field("chat_id", str(OWNER))
-    f.add_field("document", io.BytesIO(json.dumps(data, indent=1).encode()), filename=f"diagnostika_{today()}.json")
-    f.add_field("caption", "Shu faylni Claude'ga yuboring.")
-    m = await tg("sendDocument", form=f); remember(m["message_id"])
+    raw = json.dumps(data, indent=1).encode()
+    for chat in ([TARGET.get()] if TARGET.get() else OWNERS):
+        f = aiohttp.FormData()
+        f.add_field("chat_id", str(chat))
+        f.add_field("document", io.BytesIO(raw), filename=f"diagnostika_{today()}.json")
+        f.add_field("caption", "Shu faylni Claude'ga yuboring.")
+        try:
+            m = await tg("sendDocument", form=f); remember(chat, m["message_id"])
+        except Exception as e:
+            err("diag", e)
 
 async def command(c):
     async with lock:
@@ -338,12 +350,14 @@ async def updates():
             for u in await tg("getUpdates", {"offset": off, "timeout": 50}):
                 off = u["update_id"] + 1
                 cb, m = u.get("callback_query"), u.get("message")
-                if (cb or m or {}).get("from", {}).get("id") != OWNER: continue
+                uid = (cb or m or {}).get("from", {}).get("id")
+                if uid not in OWNERS: continue
+                TARGET.set(uid)
                 try:
                     if cb:
                         await tg("answerCallbackQuery", {"callback_query_id": cb["id"]}); await command(cb["data"])
                     else:
-                        remember(m["message_id"]); await command(m.get("text", "").lstrip("/"))
+                        remember(uid, m["message_id"]); await command(m.get("text", "").lstrip("/"))
                 except Exception as e:
                     err("cmd", e); await send("⚠️ Buyruq bajarilmadi.")
         except Exception as e:
@@ -376,12 +390,12 @@ async def clock():
                     S["daily"] = today()
                     if now.weekday() == 6: await send(report(7, "Haftalik hisobot"))
                     await diagnostics(); await save()
-            keep = {t.get("msg") for t in S["open"]}
+            keep = {(int(c), m) for t in S["open"] for c, m in (t.get("msg") or {}).items()}
             for item in list(S["msgs"]):
-                age = time.time() - item[1]
+                age = time.time() - item[2]
                 # Telegram 48 soatdan eski xabarni o'chirtirmaydi
-                if age > 47*3600 or (age > 24*3600 and item[0] not in keep):
-                    try: await tg("deleteMessage", {"chat_id": OWNER, "message_id": item[0]})
+                if age > 47*3600 or (age > 24*3600 and (item[0], item[1]) not in keep):
+                    try: await tg("deleteMessage", {"chat_id": item[0], "message_id": item[1]})
                     except Exception as e: err("delete", e)
                     S["msgs"].remove(item)
             await save()
@@ -391,7 +405,7 @@ async def clock():
 
 async def main():
     global http
-    if not TOKEN or not OWNER: raise SystemExit("BOT_TOKEN va OWNER_ID kerak")
+    if not TOKEN or not OWNERS: raise SystemExit("BOT_TOKEN va OWNER_ID kerak")
     if LIVE and not (KEY and SECRET): raise SystemExit("LIVE uchun Binance kalitlari kerak")
     http = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15))
     await load()
