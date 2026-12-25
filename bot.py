@@ -17,7 +17,7 @@ KEY, SECRET = E("BINANCE_KEY", ""), E("BINANCE_SECRET", "")
 BN = "https://testnet.binancefuture.com" if E("TESTNET") == "1" else "https://fapi.binance.com"
 BB = "https://api.bybit.com"
 RISK, MAXN, LEV = float(E("RISK_USDT", "0.2")), float(E("MAX_NOTIONAL", "25")), int(E("LEVERAGE", "3"))
-MAX_OPEN, DAY_LOSS, MINVOL = int(E("MAX_OPEN", "1")), float(E("MAX_DAY_LOSS", "0.8")), float(E("MIN_VOLUME", "5000000"))
+MAX_OPEN, DAY_LOSS, MINVOL = int(E("MAX_OPEN", "3")), float(E("MAX_DAY_LOSS", "0.8")), float(E("MIN_VOLUME", "5000000"))
 TZ = timezone(timedelta(hours=5))
 S = {"open": [], "closed": [], "msgs": [], "paused": False, "daily": "", "weekly": "", "cool": {}, "pump_on": True, "dump_on": True}
 ERR = deque(maxlen=100); STATS = {"scans": 0, "checked": 0, "skip_gap": 0, "skip_old": 0, "skip_size": 0, "signals": 0}
