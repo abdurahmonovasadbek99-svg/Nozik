@@ -19,5 +19,5 @@
 strategy.py — PUMP (LONG), dump.py — DUMP (SHORT). Menyudan alohida yoqib-o‘chiriladi.
 
 ## Stop mantiqi
-+0.7% da stop kirishga (+0.15%, komissiya uchun). Keyin har +1.5% da stop 1% suriladi:
-+2.2% → +1.15%, +3.7% → +2.15% ... Teyk yo'q, stop urguncha davom etadi.
++0.7% da stop kirishga (+0.15%). +1.5% da stop +1% ga, keyin eng yuqori nuqtadan 0.5% orqada yuradi:
++2.5% → +2%, +3% → +2.5%. Teyk yo'q.

@@ -20,9 +20,10 @@ RISK, MAXN, LEV = float(E("RISK_USDT", "0.2")), float(E("MAX_NOTIONAL", "25")), 
 MAX_OPEN, DAY_LOSS, MINVOL = int(E("MAX_OPEN", "1")), float(E("MAX_DAY_LOSS", "0.8")), float(E("MIN_VOLUME", "5000000"))
 TZ = timezone(timedelta(hours=5))
 S = {"open": [], "closed": [], "msgs": [], "paused": False, "daily": "", "weekly": "", "cool": {}, "pump_on": True, "dump_on": True}
-ERR = deque(maxlen=100); STATS = {"scans": 0, "checked": 0, "skip_gap": 0}
+ERR = deque(maxlen=100); STATS = {"scans": 0, "checked": 0, "skip_gap": 0, "skip_old": 0, "skip_size": 0, "signals": 0}
 RULES, http, db = {}, None, None
 lock = asyncio.Lock()
+OFFSET = 0           # VPS soati bilan Binance soati farqi (ms)
 BAN_UNTIL = 0.0      # Binance 429/418: до этого времени запросы не шлём
 
 def err(where, e):
@@ -64,16 +65,28 @@ async def save():
         err("save", e)      # saqlash xatosi savdoni to'xtatmasin
 
 # ---------- tarmoq ----------
+BB_GAP = 0.2          # Bybit so'rovlari orasidagi eng kam vaqt (s)
+bb_next = 0.0
+
 async def get(url, **params):
-    async with http.get(url, params=params) as r:
-        if r.status != 200: raise RuntimeError(f"{r.status} {url} {(await r.text())[:150]}")
-        return await r.json()
+    global bb_next
+    bybit = url.startswith(BB)
+    for attempt in range(4):
+        if bybit:                      # barcha vazifalar uchun umumiy navbat
+            slot = max(time.time(), bb_next); bb_next = slot + BB_GAP
+            await asyncio.sleep(slot - time.time())
+        async with http.get(url, params=params) as r:
+            if r.status != 200: raise RuntimeError(f"{r.status} {url} {(await r.text())[:150]}")
+            d = await r.json()
+        if not (bybit and d.get("retCode") == 10006): return d
+        bb_next = time.time() + 2 * (attempt + 1)      # limit: kutib qayta urinish
+    return d
 
 async def bn(method, path, signed=True, **p):
     global BAN_UNTIL
     if time.time() < BAN_UNTIL: raise RuntimeError("Binance: пауза из-за лимита")
     if signed:
-        p.update(timestamp=int(time.time()*1000), recvWindow=5000)
+        p.update(timestamp=int(time.time()*1000) + OFFSET, recvWindow=5000)
         q = urlencode(p)
         q += "&signature=" + hmac.new(SECRET.encode(), q.encode(), hashlib.sha256).hexdigest()
     else:
@@ -89,6 +102,12 @@ async def bn(method, path, signed=True, **p):
         d = await r.json()
         if r.status != 200: raise RuntimeError(f"Binance {path}: {d}")
         return d
+
+async def sync_time():
+    global OFFSET
+    t0 = time.time()
+    server = (await bn("GET", "/fapi/v1/time", False))["serverTime"]
+    OFFSET = int(server - (t0 + time.time()) / 2 * 1000)
 
 async def price(sym):
     return float((await bn("GET", "/fapi/v1/ticker/price", False, symbol=sym))["price"])
@@ -196,14 +215,18 @@ async def market_close(t):
     await bn("POST", "/fapi/v1/order", symbol=t["sym"], side="SELL" if t["side"] == "LONG" else "BUY",
              type="MARKET", quantity=t["qty"], reduceOnly="true")
 
-async def open_trade(sym, sig, bybit_price):
-    r = RULES[sym]; p = await price(sym)
-    gap = (p / bybit_price - 1) * 100
+async def open_trade(sym, sig, signal_price):
+    r = RULES[sym]
+    fresh = float((await tickers())[sym]["lastPrice"]); p = await price(sym)
+    if abs(fresh / signal_price - 1) * 100 > 0.3:      # signal eskirgan
+        STATS["skip_old"] += 1; return False
+    gap = (p / fresh - 1) * 100                         # ikki birja farqi
     if abs(gap) > 0.3:
         STATS["skip_gap"] += 1; return False
     notional = min(RISK / ((sig["stop_pct"] + 0.12) / 100), MAXN)
     qty = rnd(notional / p, r["step"])
-    if float(qty) < r["min"] or float(qty)*p < r["notional"]: return False
+    if float(qty) < r["min"] or float(qty)*p < r["notional"]:
+        STATS["skip_size"] += 1; return False
     d = 1 if sig["side"] == "LONG" else -1
     if LIVE:
         try: await bn("POST", "/fapi/v1/marginType", symbol=sym, marginType="ISOLATED")
@@ -308,7 +331,7 @@ async def scan():
         except Exception as e:
             err("scan "+s, e)
         await asyncio.sleep(0.25)
-    STATS["scans"] += 1
+    STATS["scans"] += 1; STATS["signals"] += len(found)
     for _, s, sig, bp in sorted(found, key=lambda x: x[0], reverse=True):
         async with lock:
             if await open_trade(s, sig, bp): break
@@ -348,7 +371,7 @@ async def command(c):
     async with lock:
         if c == "status":
             await send(f"📊 <b>Статус</b>\n{'LIVE' if LIVE else 'PAPER'} | {'⏸ пауза' if S['paused'] else '▶️ работает'}\n"
-                       f"Pump {'✅' if S['pump_on'] else '⛔️'} | Dump {'✅' if S['dump_on'] else '⛔️'}\nСканов: {STATS['scans']} | открыто: {len(S['open'])}\nСегодня: {day_pnl():+.3f} USDT (лимит -{DAY_LOSS})\nОшибок: {len(ERR)}", kb=MENU)
+                       f"Pump {'✅' if S['pump_on'] else '⛔️'} | Dump {'✅' if S['dump_on'] else '⛔️'}\nСканов: {STATS['scans']} | открыто: {len(S['open'])}\nСегодня: {day_pnl():+.3f} USDT (лимит -{DAY_LOSS})\nОшибок: {len(ERR)}\nСигналов: {STATS['signals']} | пропуск: старый {STATS['skip_old']}, разница {STATS['skip_gap']}, размер {STATS['skip_size']}", kb=MENU)
         elif c == "open":
             await send("\n\n".join(f"<b>{t['side']} {t['sym']}</b>\nВход {t['entry']:g} | стоп {t['stop']:g}\nПик +{t['peak']:.2f}%"
                                    for t in S["open"]) or "Открытых сделок нет.", kb=MENU)
@@ -416,6 +439,7 @@ async def scanner():
 async def clock():
     while True:
         try:
+            if LIVE: await sync_time()
             now = datetime.now(TZ)
             if now.hour >= 22 and S["daily"] != today():
                 if await send(report(1, "Дневной отчёт")):
@@ -452,7 +476,8 @@ async def main():
     if LIVE and not (KEY and SECRET): raise SystemExit("Для LIVE нужны ключи Binance")
     http = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15))
     await load()
-    if LIVE: await preflight()
+    if LIVE:
+        await sync_time(); await preflight()
     app = web.Application(); app.router.add_get("/", lambda r: web.Response(text="ok"))
     run = web.AppRunner(app); await run.setup()
     await web.TCPSite(run, "0.0.0.0", int(E("PORT", "8080"))).start()

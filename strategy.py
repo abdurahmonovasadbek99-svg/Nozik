@@ -67,4 +67,5 @@ def setup(k1, k5, k15, k60, k240, side):
 def lock_pct(peak):
     """Eng yuqori foyda (%) -> stop qulflaydigan foyda. None: boshlang'ich stop."""
     if peak < 0.7: return None
-    return round(0.15 + int((peak - 0.7 + 1e-9) // 1.5) * 1.0, 2)
+    if peak < 1.5 - 1e-9: return 0.15                  # zararsizlik
+    return int((peak - 0.5) * 10 + 1e-6) / 10          # cho'qqidan 0.5% orqada
