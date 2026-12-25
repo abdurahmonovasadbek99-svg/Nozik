@@ -1,4 +1,4 @@
-import asyncio, contextvars, hashlib, hmac, io, json, logging, os, time
+import asyncio, contextvars, hashlib, hmac, io, json, logging, os, re, time
 from collections import deque
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_DOWN, ROUND_HALF_UP
@@ -23,30 +23,45 @@ S = {"open": [], "closed": [], "msgs": [], "paused": False, "daily": "", "weekly
 ERR = deque(maxlen=100); STATS = {"scans": 0, "checked": 0, "skip_gap": 0}
 RULES, http, db = {}, None, None
 lock = asyncio.Lock()
+BAN_UNTIL = 0.0      # Binance 429/418: до этого времени запросы не шлём
 
 def err(where, e):
     logging.warning("%s: %r", where, e); ERR.append([int(time.time()), where, repr(e)[:300]])
 
 # ---------- saqlash ----------
+LAST = None      # oxirgi yozilgan holat: o'zgarmasa bazaga tegmaymiz (Neon uxlaydi)
+DB_WARN = ""
+
 async def load():
-    global db
+    global db, DB_WARN
     raw = None
     if E("DATABASE_URL"):
-        import asyncpg
-        db = await asyncpg.create_pool(E("DATABASE_URL"), min_size=1, max_size=2, statement_cache_size=0)
-        await db.execute("create table if not exists kv(k text primary key, v text)")
-        raw = await db.fetchval("select v from kv where k='tradebot'")
-    elif os.path.exists("state.json"):
+        try:
+            import asyncpg
+            db = await asyncpg.create_pool(E("DATABASE_URL"), min_size=0, max_size=2,
+                                           max_inactive_connection_lifetime=60, statement_cache_size=0)
+            await db.execute("create table if not exists kv(k text primary key, v text)")
+            raw = await db.fetchval("select v from kv where k='tradebot'")
+        except Exception as e:
+            if LIVE: raise          # LIVE'da ochiq sdelkalar tarixisiz ishlash xavfli
+            db = None; DB_WARN = "\n⚠️ База не работает: история пропадёт при рестарте."; err("db", e)
+    if not db and os.path.exists("state.json"):
         raw = open("state.json").read()
     if raw: S.update(json.loads(raw))
 
 async def save():
+    global LAST
     raw = json.dumps(S)
-    if db:
-        await db.execute("insert into kv values('tradebot',$1) on conflict(k) do update set v=$1", raw)
-    else:
-        with open("state.tmp", "w") as f: f.write(raw)
-        os.replace("state.tmp", "state.json")
+    if raw == LAST: return
+    try:
+        if db:
+            await db.execute("insert into kv values('tradebot',$1) on conflict(k) do update set v=$1", raw)
+        else:
+            with open("state.tmp", "w") as f: f.write(raw)
+            os.replace("state.tmp", "state.json")
+        LAST = raw
+    except Exception as e:
+        err("save", e)      # saqlash xatosi savdoni to'xtatmasin
 
 # ---------- tarmoq ----------
 async def get(url, **params):
@@ -55,6 +70,8 @@ async def get(url, **params):
         return await r.json()
 
 async def bn(method, path, signed=True, **p):
+    global BAN_UNTIL
+    if time.time() < BAN_UNTIL: raise RuntimeError("Binance: пауза из-за лимита")
     if signed:
         p.update(timestamp=int(time.time()*1000), recvWindow=5000)
         q = urlencode(p)
@@ -62,6 +79,13 @@ async def bn(method, path, signed=True, **p):
     else:
         q = urlencode(p)
     async with http.request(method, f"{BN}{path}?{q}", headers={"X-MBX-APIKEY": KEY} if signed else {}) as r:
+        if r.status in (418, 429):
+            body = await r.text(); m = re.search(r"banned until (\d{13})", body)
+            wait = int(r.headers.get("Retry-After") or (600 if r.status == 418 else 60))
+            BAN_UNTIL = int(m.group(1))/1000 if m else time.time() + wait
+            until = datetime.fromtimestamp(BAN_UNTIL, TZ).strftime("%d.%m %H:%M")
+            await send(f"⏳ Лимит Binance до {until}. Проверьте открытые позиции и стопы вручную.")
+            raise RuntimeError(f"Binance {r.status}")
         d = await r.json()
         if r.status != 200: raise RuntimeError(f"Binance {path}: {d}")
         return d
@@ -118,11 +142,11 @@ async def send(text, reply=None, kb=None):
             err("send", e)
     return sent
 
-MENU = [[{"text": "📊 Holat", "callback_data": "status"}, {"text": "💼 Ochiq sdelka", "callback_data": "open"}],
-        [{"text": "🔥 Top harakat", "callback_data": "top"}, {"text": "📅 Kunlik", "callback_data": "day"}],
-        [{"text": "🗓 Haftalik", "callback_data": "week"}, {"text": "🧾 Diagnostika fayli", "callback_data": "diag"}],
-        [{"text": "🟢 Pump on/off", "callback_data": "pump"}, {"text": "🔴 Dump on/off", "callback_data": "dump"}],
-        [{"text": "⏸ To'xtatish / ▶️ Davom", "callback_data": "pause"}]]
+MENU = [[{"text": "📊 Статус", "callback_data": "status"}, {"text": "💼 Открытые сделки", "callback_data": "open"}],
+        [{"text": "🔥 Топ движения", "callback_data": "top"}, {"text": "📅 За день", "callback_data": "day"}],
+        [{"text": "🗓 За неделю", "callback_data": "week"}, {"text": "🧾 Файл диагностики", "callback_data": "diag"}],
+        [{"text": "🟢 Pump вкл/выкл", "callback_data": "pump"}, {"text": "🔴 Dump вкл/выкл", "callback_data": "dump"}],
+        [{"text": "⏸ Пауза / ▶️ Продолжить", "callback_data": "pause"}]]
 
 # ---------- birjalar ----------
 async def exchanges(sym):
@@ -140,14 +164,14 @@ async def exchanges(sym):
         return float(t["volCcy24h"])*last, (last/o-1)*100
     res = await asyncio.gather(bybit(), binance(), gate(), okx(), return_exceptions=True)
     total = sum(r[0] for r in res if not isinstance(r, Exception)) or 1
-    out = ["<b>24 soatlik hajm</b>"]
+    out = ["<b>Объём за 24 часа</b>"]
     for n, r in zip(("Bybit", "Binance", "Gate", "OKX"), res):
         out.append(f"{n}: —" if isinstance(r, Exception) else
                    f"{n}: {r[0]/1e6:.1f}M ({r[0]/total*100:.0f}%) | {r[1]:+.2f}%")
     return "\n".join(out)
 
 async def frames(sym):
-    out = ["<b>O'sish va hajm (Bybit)</b>"]
+    out = ["<b>Рост и объём (Bybit)</b>"]
     for name, tf in (("1m","1"), ("5m","5"), ("15m","15"), ("1h","60"), ("4h","240")):
         k = (await klines(sym, tf, 2))[-1]
         out.append(f"{name}: {(k[4]/k[1]-1)*100:+.2f}% | {k[6]/1e6:.2f}M")
@@ -182,6 +206,9 @@ async def open_trade(sym, sig, bybit_price):
     if float(qty) < r["min"] or float(qty)*p < r["notional"]: return False
     d = 1 if sig["side"] == "LONG" else -1
     if LIVE:
+        try: await bn("POST", "/fapi/v1/marginType", symbol=sym, marginType="ISOLATED")
+        except Exception as e:
+            if "-4046" not in str(e): raise          # -4046: уже isolated
         await bn("POST", "/fapi/v1/leverage", symbol=sym, leverage=LEV)
         o = await bn("POST", "/fapi/v1/order", symbol=sym, side="BUY" if d > 0 else "SELL",
                      type="MARKET", quantity=qty, newOrderRespType="RESULT")
@@ -192,14 +219,19 @@ async def open_trade(sym, sig, bybit_price):
         try:
             t["algo"] = await place_stop(t, t["stop"])
         except Exception as e:
-            err("stop", e); await market_close(t)
-            await send(f"⚠️ {sym}: stop qo'yilmadi, pozitsiya yopildi."); return False
+            err("stop", e)
+            try:
+                await market_close(t); await send(f"⚠️ {sym}: стоп не установлен, позиция закрыта.")
+            except Exception as e2:
+                err("close", e2); S["paused"] = True; await save()
+                await send(f"🚨 {sym}: позиция БЕЗ СТОПА! Закройте её вручную в Binance.")
+            return False
     S["open"].append(t); await save()
     text = (f"{'🟢' if d>0 else '🔴'} <b>{sig['side']} #{sym}</b> {'LIVE' if LIVE else 'PAPER'}\n"
-            f"Kirish: <code>{p:g}</code>\nStop: <code>{t['stop']:g}</code> (-{sig['stop_pct']}%)\n"
-            f"Hajm: {float(qty)*p:.2f} USDT\n"
-            f"Trend 1h: {sig['trend1h_age']} sham | 4h: {sig['trend4h_age']} sham{' ⚠️ zaiflashmoqda' if sig['weak4h'] else ''}\n"
-            f"Impuls {sig['impulse']}% | qaytish {sig['depth']*100:.0f}%")
+            f"Вход: <code>{p:g}</code>\nСтоп: <code>{t['stop']:g}</code> (-{sig['stop_pct']}%)\n"
+            f"Размер: {float(qty)*p:.2f} USDT\n"
+            f"Тренд 1h: {sig['trend1h_age']} свечей | 4h: {sig['trend4h_age']} свечей{' ⚠️ слабеет' if sig['weak4h'] else ''}\n"
+            f"Импульс {sig['impulse']}% | откат {sig['depth']*100:.0f}%")
     try:
         text += "\n\n" + await frames(sym) + "\n\n" + await exchanges(sym)
     except Exception as e:
@@ -214,8 +246,8 @@ async def finish(t, exit_price, pnl=None):
     t.update(exit=exit_price, exit_ts=time.time(), pct=round(pct, 3), pnl=round(pnl, 4))
     S["open"].remove(t); S["closed"] = (S["closed"] + [t])[-2000:]
     S["cool"][t["sym"]] = time.time() + 3600; await save()
-    await send(f"{'✅' if pnl>0 else '❌'} <b>{t['sym']} yopildi</b> (stop)\n"
-               f"Natija: {pct:+.2f}% | {pnl:+.3f} USDT\nEng yuqori: +{t['peak']:.2f}%", reply=t.get("msg"))
+    await send(f"{'✅' if pnl>0 else '❌'} <b>{t['sym']} закрыта</b> (стоп)\n"
+               f"Результат: {pct:+.2f}% | {pnl:+.3f} USDT\nМаксимум: +{t['peak']:.2f}%", reply=t.get("msg"))
 
 async def manage(t):
     d = 1 if t["side"] == "LONG" else -1
@@ -247,7 +279,7 @@ async def manage(t):
         except Exception as e: err("cancel", e)
     t["stop"], t["lock"] = new, lk
     t["moves"].append([int(time.time()), lk]); await save()
-    await send(f"🔒 <b>{t['sym']}</b> stop surildi: <code>{new:g}</code> (+{lk}% qulflandi)\nCho'qqi: +{t['peak']:.2f}%", reply=t.get("msg"))
+    await send(f"🔒 <b>{t['sym']}</b> стоп перенесён: <code>{new:g}</code> (+{lk}% зафиксировано)\nПик: +{t['peak']:.2f}%", reply=t.get("msg"))
 
 async def scan():
     if S["paused"] or len(S["open"]) >= MAX_OPEN or day_pnl() <= -DAY_LOSS: return
@@ -285,16 +317,16 @@ async def scan():
 def report(days, title):
     start = datetime.now(TZ).replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=days-1)
     ts = [t for t in S["closed"] if t["exit_ts"] >= start.timestamp()]
-    if not ts: return f"<b>{title}</b>\nYopilgan sdelka yo'q."
+    if not ts: return f"<b>{title}</b>\nЗакрытых сделок нет."
     win = [t["pnl"] for t in ts if t["pnl"] > 0]; loss = [t["pnl"] for t in ts if t["pnl"] <= 0]
-    out = [f"📈 <b>{title}</b>", f"Sdelka: {len(ts)} | foydali: {len(win)} ({len(win)/len(ts)*100:.0f}%)",
-           f"Natija: {sum(win)+sum(loss):+.3f} USDT",
+    out = [f"📈 <b>{title}</b>", f"Сделок: {len(ts)} | прибыльных: {len(win)} ({len(win)/len(ts)*100:.0f}%)",
+           f"Результат: {sum(win)+sum(loss):+.3f} USDT",
            f"Profit factor: {sum(win)/abs(sum(loss)):.2f}" if sum(loss) else "Profit factor: —"]
     for side in ("LONG", "SHORT"):
         x = [t for t in ts if t["side"] == side]
-        if x: out.append(f"{side}: {len(x)} ta, {sum(t['pnl'] for t in x):+.3f}")
+        if x: out.append(f"{side}: {len(x)} шт, {sum(t['pnl'] for t in x):+.3f}")
     early = [t for t in ts if t["pnl"] <= 0 and t["peak"] < 0.3]
-    out.append(f"Darrov teskari ketgan (kirish xatosi): {len(early)}")
+    out.append(f"Сразу пошли против (ошибка входа): {len(early)}")
     return "\n".join(out)
 
 async def diagnostics():
@@ -306,7 +338,7 @@ async def diagnostics():
         f = aiohttp.FormData()
         f.add_field("chat_id", str(chat))
         f.add_field("document", io.BytesIO(raw), filename=f"diagnostika_{today()}.json")
-        f.add_field("caption", "Shu faylni Claude'ga yuboring.")
+        f.add_field("caption", "Отправьте этот файл Claude.")
         try:
             m = await tg("sendDocument", form=f); remember(chat, m["message_id"])
         except Exception as e:
@@ -315,32 +347,32 @@ async def diagnostics():
 async def command(c):
     async with lock:
         if c == "status":
-            await send(f"📊 <b>Holat</b>\n{'LIVE' if LIVE else 'PAPER'} | {'⏸ pauza' if S['paused'] else '▶️ ishlayapti'}\n"
-                       f"Pump {'✅' if S['pump_on'] else '⛔️'} | Dump {'✅' if S['dump_on'] else '⛔️'}\nSkan: {STATS['scans']} | ochiq: {len(S['open'])}\nBugun: {day_pnl():+.3f} USDT (limit -{DAY_LOSS})\nXatolar: {len(ERR)}", kb=MENU)
+            await send(f"📊 <b>Статус</b>\n{'LIVE' if LIVE else 'PAPER'} | {'⏸ пауза' if S['paused'] else '▶️ работает'}\n"
+                       f"Pump {'✅' if S['pump_on'] else '⛔️'} | Dump {'✅' if S['dump_on'] else '⛔️'}\nСканов: {STATS['scans']} | открыто: {len(S['open'])}\nСегодня: {day_pnl():+.3f} USDT (лимит -{DAY_LOSS})\nОшибок: {len(ERR)}", kb=MENU)
         elif c == "open":
-            await send("\n\n".join(f"<b>{t['side']} {t['sym']}</b>\nKirish {t['entry']:g} | stop {t['stop']:g}\nCho'qqi +{t['peak']:.2f}%"
-                                   for t in S["open"]) or "Ochiq sdelka yo'q.", kb=MENU)
+            await send("\n\n".join(f"<b>{t['side']} {t['sym']}</b>\nВход {t['entry']:g} | стоп {t['stop']:g}\nПик +{t['peak']:.2f}%"
+                                   for t in S["open"]) or "Открытых сделок нет.", kb=MENU)
         elif c == "top":
             tk = await tickers()
             top = sorted((t for t in tk.values() if float(t["turnover24h"]) >= MINVOL),
                          key=lambda t: float(t["price24hPcnt"]), reverse=True)
-            await send("🔥 <b>24 soatlik harakat</b>\n" + "\n".join(
+            await send("🔥 <b>Движение за 24 часа</b>\n" + "\n".join(
                 f"{t['symbol']}: {float(t['price24hPcnt'])*100:+.1f}% | {float(t['turnover24h'])/1e6:.0f}M"
-                for t in top[:7] + top[-7:]) + "\n\nBatafsil: /coin BTC", kb=MENU)
+                for t in top[:7] + top[-7:]) + "\n\nПодробнее: /coin BTC", kb=MENU)
         elif c.startswith("coin "):
             s = c[5:].upper().removesuffix("USDT") + "USDT"
             await send(f"<b>{s[:20]}</b>\n" + await frames(s) + "\n\n" + await exchanges(s), kb=MENU)
-        elif c == "day": await send(report(1, "Kunlik hisobot"), kb=MENU)
-        elif c == "week": await send(report(7, "Haftalik hisobot"), kb=MENU)
+        elif c == "day": await send(report(1, "Дневной отчёт"), kb=MENU)
+        elif c == "week": await send(report(7, "Недельный отчёт"), kb=MENU)
         elif c == "diag": await diagnostics()
         elif c in ("pump", "dump"):
             S[c+"_on"] = not S[c+"_on"]
-            await send(f"{c.upper()} moduli: {'✅ yoqildi' if S[c+'_on'] else '⛔️ o‘chirildi'}", kb=MENU)
+            await send(f"{c.upper()} модуль: {'✅ включён' if S[c+'_on'] else '⛔️ выключен'}", kb=MENU)
         elif c == "pause":
             S["paused"] = not S["paused"]
-            await send("⏸ Yangi sdelka to'xtatildi (ochiqlari kuzatiladi)." if S["paused"] else "▶️ Davom etmoqda.", kb=MENU)
+            await send("⏸ Новые сделки остановлены (открытые отслеживаются)." if S["paused"] else "▶️ Работа продолжается.", kb=MENU)
         else:
-            await send("🤖 <b>Bosh menyu</b>\nCoin: /coin BTC", kb=MENU)
+            await send("🤖 <b>Главное меню</b>\nCoin: /coin BTC", kb=MENU)
         await save()
 
 async def updates():
@@ -359,7 +391,7 @@ async def updates():
                     else:
                         remember(uid, m["message_id"]); await command(m.get("text", "").lstrip("/"))
                 except Exception as e:
-                    err("cmd", e); await send("⚠️ Buyruq bajarilmadi.")
+                    err("cmd", e); await send("⚠️ Команда не выполнена.")
         except Exception as e:
             err("updates", e); await asyncio.sleep(5)
 
@@ -386,9 +418,9 @@ async def clock():
         try:
             now = datetime.now(TZ)
             if now.hour >= 22 and S["daily"] != today():
-                if await send(report(1, "Kunlik hisobot")):
+                if await send(report(1, "Дневной отчёт")):
                     S["daily"] = today()
-                    if now.weekday() == 6: await send(report(7, "Haftalik hisobot"))
+                    if now.weekday() == 6: await send(report(7, "Недельный отчёт"))
                     await diagnostics(); await save()
             keep = {(int(c), m) for t in S["open"] for c, m in (t.get("msg") or {}).items()}
             for item in list(S["msgs"]):
@@ -403,16 +435,28 @@ async def clock():
             err("clock", e)
         await asyncio.sleep(60)
 
+async def preflight():
+    """Проверки перед реальной торговлей."""
+    if (await bn("GET", "/fapi/v1/positionSide/dual"))["dualSidePosition"]:
+        raise SystemExit("Включите One-way режим в Binance Futures")
+    known = {t["sym"] for t in S["open"]}
+    alien = [p["symbol"] for p in await bn("GET", "/fapi/v3/positionRisk")
+             if float(p["positionAmt"]) != 0 and p["symbol"] not in known]
+    if alien:
+        S["paused"] = True
+        await send(f"🚨 Есть позиции не от бота: {', '.join(alien)}. Проверьте стопы. Бот на паузе.")
+
 async def main():
     global http
-    if not TOKEN or not OWNERS: raise SystemExit("BOT_TOKEN va OWNER_ID kerak")
-    if LIVE and not (KEY and SECRET): raise SystemExit("LIVE uchun Binance kalitlari kerak")
+    if not TOKEN or not OWNERS: raise SystemExit("Нужны BOT_TOKEN и OWNER_ID")
+    if LIVE and not (KEY and SECRET): raise SystemExit("Для LIVE нужны ключи Binance")
     http = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15))
     await load()
+    if LIVE: await preflight()
     app = web.Application(); app.router.add_get("/", lambda r: web.Response(text="ok"))
     run = web.AppRunner(app); await run.setup()
     await web.TCPSite(run, "0.0.0.0", int(E("PORT", "8080"))).start()
-    await send(f"🤖 Bot ishga tushdi ({'LIVE' if LIVE else 'PAPER'})", kb=MENU)
+    await send(f"🤖 Бот запущен ({'LIVE' if LIVE else 'PAPER'}){DB_WARN}", kb=MENU)
     await asyncio.gather(updates(), watcher(), scanner(), clock())
 
 if __name__ == "__main__":
